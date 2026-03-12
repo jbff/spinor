@@ -1,5 +1,6 @@
 import os
 import json
+import concurrent.futures
 from dataclasses import asdict
 from typing import List, Optional
 from autodj.models import TrackMetadata
@@ -19,18 +20,29 @@ class Scanner:
                     audio_files.append(os.path.join(root, file))
         return sorted(audio_files)
 
-    def scan_directory(self, directory: str, output_file: str = "metadata.json"):
+    def scan_directory(self, directory: str, output_file: str = "metadata.json", num_threads: Optional[int] = None):
         """Scan directory, analyze files, and save to output_file."""
         audio_paths = self.find_audio_files(directory)
         results = []
+        total = len(audio_paths)
 
-        for path in audio_paths:
-            try:
-                print(f"Analyzing: {path}")
-                metadata = self.provider.analyze(path)
-                results.append(asdict(metadata))
-            except Exception as e:
-                print(f"Error analyzing {path}: {e}")
+        if not audio_paths:
+            print(f"No audio files found in {directory}")
+            return
+
+        print(f"Found {total} files. Starting analysis with {num_threads or os.cpu_count()} threads...")
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=num_threads) as executor:
+            future_to_path = {executor.submit(self.provider.analyze, path): path for path in audio_paths}
+            
+            for i, future in enumerate(concurrent.futures.as_completed(future_to_path), 1):
+                path = future_to_path[future]
+                try:
+                    metadata = future.result()
+                    results.append(asdict(metadata))
+                    print(f"[{i}/{total}] Analyzed: {path}")
+                except Exception as e:
+                    print(f"Error analyzing {path}: {e}")
 
         with open(output_file, 'w', encoding='utf-8') as f:
             json.dump(results, f, indent=4)

@@ -13,6 +13,7 @@ def main():
     scan_parser = subparsers.add_parser("scan", help="Scan a directory for audio files and analyze them")
     scan_parser.add_argument("--dir", type=str, required=True, help="Directory to scan")
     scan_parser.add_argument("--output", type=str, default="metadata.json", help="Output JSON file path")
+    scan_parser.add_argument("--threads", type=int, default=os.cpu_count(), help="Number of threads for parallel scanning")
 
     # Spin command
     spin_parser = subparsers.add_parser("spin", help="Generate a mix from metadata")
@@ -29,7 +30,7 @@ def main():
             sys.exit(1)
         
         scanner = Scanner()
-        scanner.scan_directory(args.dir, args.output)
+        scanner.scan_directory(args.dir, args.output, num_threads=args.threads)
     elif args.command == "spin":
         if not os.path.exists(args.metadata):
             print(f"Error: {args.metadata} does not exist. Run 'scan' first.")
