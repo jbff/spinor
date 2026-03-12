@@ -1,0 +1,4 @@
+librosa
+pydub
+numpy
+scipy
