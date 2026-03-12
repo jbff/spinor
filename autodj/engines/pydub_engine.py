@@ -9,7 +9,7 @@ from autodj.interfaces import AudioEngine
 from autodj.models import TrackMetadata
 
 class PydubAudioEngine(AudioEngine):
-    def mix(self, tracks: List[TrackMetadata]) -> str:
+    def mix(self, tracks: List[TrackMetadata], output_path: str = "mix.mp3") -> str:
         """
         Mixes a list of tracks into a single audio file with tempo matching and crossfading.
         
@@ -36,8 +36,8 @@ class PydubAudioEngine(AudioEngine):
         last_track_exit_point_s = 0.0
 
         for i, track in enumerate(tracks):
-            # 1. Load audio and adjust tempo if necessary
-            y, sr = librosa.load(track.path, sr=None)
+            # 1. Load audio (preserving stereo) and adjust tempo if necessary
+            y, sr = librosa.load(track.path, sr=None, mono=False)
             
             rate = 1.0
             if abs(track.bpm - target_bpm) > 0.01:
@@ -46,7 +46,9 @@ class PydubAudioEngine(AudioEngine):
 
             # 2. Convert to pydub AudioSegment via a WAV buffer
             buffer = io.BytesIO()
-            sf.write(buffer, y, sr, format='WAV')
+            # soundfile expects (samples, channels), librosa returns (channels, samples) for stereo
+            y_to_write = y.T if y.ndim > 1 else y
+            sf.write(buffer, y_to_write, sr, format='WAV')
             buffer.seek(0)
             track_segment = AudioSegment.from_file(buffer, format="wav")
 
@@ -67,13 +69,16 @@ class PydubAudioEngine(AudioEngine):
                 # exit_point_in_mix_ms is the point where we want the crossfade to BEGIN
                 exit_point_in_mix_ms = last_track_start_in_mix_ms + int(last_track_exit_point_s * 1000)
                 
-                # Trim the combined mix to transition point + crossfade duration
-                # pydub.append(crossfade=ms) will crossfade the last 'ms' of the first segment
-                combined_mix = combined_mix[:exit_point_in_mix_ms + crossfade_ms]
+                # Ensure the crossfade doesn't start earlier than intended if a track is short.
+                # The crossfade should overlap the end of combined_mix with the start of track_segment.
+                # If combined_mix doesn't have enough audio after exit_point_in_mix_ms, we reduce crossfade.
+                available_after_exit = max(0, len(combined_mix) - exit_point_in_mix_ms)
+                actual_crossfade = min(crossfade_ms, len(track_segment), available_after_exit)
                 
-                # Ensure the segments are long enough for the crossfade
-                actual_crossfade = min(crossfade_ms, len(combined_mix), len(track_segment))
-                if actual_crossfade < 10: # Minimum crossfade
+                # Trim the combined mix to transition point + actual crossfade duration
+                combined_mix = combined_mix[:exit_point_in_mix_ms + actual_crossfade]
+                
+                if actual_crossfade < 10: # Minimum crossfade to avoid pydub issues
                      combined_mix = combined_mix.append(track_segment, crossfade=0)
                 else:
                      combined_mix = combined_mix.append(track_segment, crossfade=actual_crossfade)
@@ -83,6 +88,5 @@ class PydubAudioEngine(AudioEngine):
                 last_track_start_in_mix_ms = exit_point_in_mix_ms
                 last_track_exit_point_s = adjusted_cue_points[-1] if adjusted_cue_points else (len(track_segment) / 1000.0)
 
-        output_path = "mix.mp3"
         combined_mix.export(output_path, format="mp3")
         return output_path

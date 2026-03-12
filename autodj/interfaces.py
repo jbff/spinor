@@ -9,5 +9,5 @@ class FeatureProvider(ABC):
 
 class AudioEngine(ABC):
     @abstractmethod
-    def mix(self, tracks: List[TrackMetadata]) -> str:
+    def mix(self, tracks: List[TrackMetadata], output_path: str = "mix.mp3") -> str:
         pass
