@@ -36,14 +36,18 @@ class PydubAudioEngine(AudioEngine):
         last_track_exit_point_s = 0.0
 
         for i, track in enumerate(tracks):
+            print(f"Processing track [{i+1}/{len(tracks)}]: {os.path.basename(track.path)}")
+            
             # 1. Load audio (preserving stereo) and adjust tempo if necessary
             y, sr = librosa.load(track.path, sr=None, mono=False)
             
             rate = 1.0
             if abs(track.bpm - target_bpm) > 0.01:
+                print(f"  - Time-stretching from {track.bpm:.1f} to {target_bpm:.1f} BPM...")
                 rate = target_bpm / track.bpm
                 y = librosa.effects.time_stretch(y, rate=rate)
 
+            print("  - Loading and normalizing...")
             # 2. Convert to pydub AudioSegment via a WAV buffer
             buffer = io.BytesIO()
             # soundfile expects (samples, channels), librosa returns (channels, samples) for stereo
@@ -65,6 +69,7 @@ class PydubAudioEngine(AudioEngine):
                 # Default exit point: last cue point or the end of the track
                 last_track_exit_point_s = adjusted_cue_points[-1] if adjusted_cue_points else (len(track_segment) / 1000.0)
             else:
+                print(f"  - Applying {crossfade_ms/1000:.1f}s crossfade...")
                 # 4. Crossfading logic
                 # exit_point_in_mix_ms is the point where we want the crossfade to BEGIN
                 exit_point_in_mix_ms = last_track_start_in_mix_ms + int(last_track_exit_point_s * 1000)

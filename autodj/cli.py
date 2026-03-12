@@ -48,6 +48,7 @@ def main():
             print(f"{i+1}. {track.path} ({track.bpm:.1f} BPM, {track.key})")
             
         print(f"Generating mix: {args.output}")
+        print(f"Starting mix generation for {len(sequence)} tracks...")
         engine = PydubAudioEngine()
         output_path = engine.mix(sequence, args.output)
         print(f"Mix generated successfully at {output_path}")
