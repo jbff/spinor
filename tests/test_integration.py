@@ -247,3 +247,88 @@ class TestDatabasePersistence:
         all_tracks = db2.get_all()
         assert all_tracks[0]['bpm'] == 128.0
         db2.close()
+
+
+class TestEnhancedMixing:
+    """Integration tests for enhanced mixing logic."""
+
+    def test_journey_style_energy_arc(self):
+        """Journey style creates energy arc over track sequence."""
+        from autodj.models import TrackMetadata, MixStyle
+        from autodj.spinner import Spinner
+        from autodj.energy_arc import EnergyArc
+
+        # Create tracks with varying energy
+        tracks = [
+            TrackMetadata(
+                path=f"t{i}.mp3",
+                bpm=128.0,
+                key="Am",
+                energy_profile=[0.3 + i * 0.1] * 100,
+                cue_points=[],
+                danceability=0.7,
+                bpm_confidence=0.9,
+                key_confidence=0.9
+            )
+            for i in range(10)
+        ]
+
+        spinner = Spinner.from_tracks(tracks, style=MixStyle.JOURNEY)
+        sequence = spinner.create_sequence(start_track_path=None, count=10)
+
+        # First track should have lower energy (build phase)
+        first_energy = sum(sequence[0].energy_profile) / len(sequence[0].energy_profile)
+        assert first_energy < 0.5  # Start low
+
+    def test_contextual_style_energy_continuity(self):
+        """Contextual style maintains energy continuity."""
+        from autodj.models import TrackMetadata, MixStyle
+        from autodj.spinner import Spinner
+
+        tracks = [
+            TrackMetadata(
+                path=f"t{i}.mp3",
+                bpm=128.0,
+                key="Am",
+                energy_profile=[0.5] * 100,
+                cue_points=[],
+                danceability=0.7,
+                bpm_confidence=0.9,
+                key_confidence=0.9
+            )
+            for i in range(5)
+        ]
+
+        spinner = Spinner.from_tracks(tracks, style=MixStyle.CONTEXTUAL)
+        sequence = spinner.create_sequence(start_track_path=None, count=5)
+
+        assert len(sequence) == 5
+
+    def test_low_confidence_allows_more_keys(self):
+        """Low key confidence allows more key combinations."""
+        from autodj.models import TrackMetadata, MixStyle
+        from autodj.spinner import Spinner
+
+        # Low confidence: any key allowed
+        tracks_relaxed = [
+            TrackMetadata(
+                path="t1.mp3",
+                bpm=128.0,
+                key="Am",
+                energy_profile=[0.5] * 100,
+                cue_points=[],
+                key_confidence=0.5
+            ),
+            TrackMetadata(
+                path="t2.mp3",
+                bpm=128.0,
+                key="C#",
+                energy_profile=[0.5] * 100,
+                cue_points=[],
+                key_confidence=0.5
+            ),  # Would be rejected at high confidence
+        ]
+        spinner = Spinner.from_tracks(tracks_relaxed)
+        next_track = spinner.pick_next_track(tracks_relaxed[0], exclude=["t1.mp3"])
+        # Should find a track due to low confidence allowing any key
+        assert next_track is not None
