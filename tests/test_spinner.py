@@ -2,7 +2,7 @@ import unittest
 import json
 import os
 from autodj.spinner import Spinner
-from autodj.models import TrackMetadata
+from autodj.models import TrackMetadata, MixStyle
 
 class TestSpinner(unittest.TestCase):
     def setUp(self):
@@ -40,8 +40,9 @@ class TestSpinner(unittest.TestCase):
         self.metadata_path = "test_metadata.json"
         with open(self.metadata_path, "w") as f:
             json.dump(self.metadata, f)
-        
-        self.spinner = Spinner(self.metadata_path)
+
+        # Use CONTEXTUAL style for energy preference test
+        self.spinner = Spinner(self.metadata_path, style=MixStyle.CONTEXTUAL)
 
     def tearDown(self):
         if os.path.exists(self.metadata_path):
