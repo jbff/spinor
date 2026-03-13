@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import List, Optional
 
 
@@ -27,3 +28,18 @@ class TrackMetadata:
     # File tracking
     file_mtime: Optional[float] = None
     file_hash: Optional[str] = None
+
+
+class MixStyle(Enum):
+    """Mix style for track selection."""
+
+    JOURNEY = "journey"
+    CONTEXTUAL = "contextual"
+
+    @classmethod
+    def auto_detect(cls, track_count: int) -> "MixStyle":
+        """Auto-detect mix style based on track count.
+
+        Journey style for shorter mixes (≤12), contextual for longer.
+        """
+        return cls.JOURNEY if track_count <= 12 else cls.CONTEXTUAL
