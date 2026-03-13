@@ -332,3 +332,46 @@ class TestEnhancedMixing:
         next_track = spinner.pick_next_track(tracks_relaxed[0], exclude=["t1.mp3"])
         # Should find a track due to low confidence allowing any key
         assert next_track is not None
+
+    def test_high_confidence_strict_key_matching(self):
+        """High confidence uses strict key matching."""
+        from autodj.models import TrackMetadata, MixStyle
+        from autodj.spinner import Spinner
+        from autodj.harmonic import ConfidenceWeightedKeyMatcher
+
+        # High confidence: strict matching
+        matcher = ConfidenceWeightedKeyMatcher()
+
+        # Am (8A) and C# (3B) are NOT compatible at high confidence
+        result = matcher.is_compatible("Am", 0.9, "C#", 0.9, "minor", "major")
+        assert result is False
+
+        # Am (8A) and Em (9A) ARE compatible at high confidence (adjacent)
+        result = matcher.is_compatible("Am", 0.9, "Em", 0.9, "minor", "minor")
+        assert result is True
+
+    def test_breakdown_exit_point(self):
+        """PydubAudioEngine uses breakdowns when drops not available."""
+        from autodj.models import TrackMetadata
+        from autodj.engines.pydub_engine import PydubAudioEngine
+        from pydub import AudioSegment
+
+        engine = PydubAudioEngine()
+
+        # Track with breakdowns but no drops
+        track = TrackMetadata(
+            path="test.mp3",
+            bpm=128.0,
+            key="Am",
+            energy_profile=[0.5],
+            cue_points=[16.0, 32.0, 64.0],
+            drops=[],  # No drops
+            breakdowns=[45.0, 90.0]  # Has breakdowns
+        )
+
+        segment = AudioSegment.silent(duration=180000)  # 3 minutes
+
+        exit_type, exit_time = engine._get_exit_point_with_type(track, [16.0, 32.0, 64.0], segment)
+
+        assert exit_type == "breakdown"
+        assert exit_time == 90.0  # Last valid breakdown
