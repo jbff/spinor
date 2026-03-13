@@ -306,6 +306,44 @@ class PydubAudioEngine(AudioEngine):
         combined_mix.export(output_path, format="mp3")
         return output_path
 
+    def _get_exit_point_with_type(
+        self,
+        track: TrackMetadata,
+        cue_points: List[float],
+        segment: AudioSegment
+    ) -> Tuple[str, float]:
+        """Get the best exit point for a track with type information.
+
+        Priority order:
+        1. Last drop (at least 30s before end)
+        2. Last breakdown (if no drops)
+        3. Last cue point (phrase boundary)
+        4. Track end
+
+        Returns:
+            Tuple of (type, time_in_seconds)
+        """
+        track_duration = len(segment) / 1000.0
+
+        # Priority 1: Last drop before outro
+        if track.drops:
+            for drop in reversed(track.drops):
+                if drop < track_duration - 30:
+                    return ("drop", float(drop))
+
+        # Priority 2: Last breakdown before outro
+        if track.breakdowns:
+            for breakdown in reversed(track.breakdowns):
+                if breakdown < track_duration - 30:
+                    return ("breakdown", float(breakdown))
+
+        # Priority 3: Last cue point
+        if cue_points:
+            return ("cue", cue_points[-1])
+
+        # Priority 4: End
+        return ("end", track_duration)
+
     def _get_exit_point(
         self,
         track: TrackMetadata,
@@ -313,20 +351,8 @@ class PydubAudioEngine(AudioEngine):
         segment: AudioSegment
     ) -> float:
         """Get the best exit point for a track (in seconds)."""
-        # Prefer last drop before end, then last cue point
-        if track.drops:
-            # Use last drop that's not too close to the end
-            track_duration = len(segment) / 1000.0
-            for drop in reversed(track.drops):
-                if drop < track_duration - 30:  # At least 30s before end
-                    return drop
-
-        # Default to last cue point
-        if cue_points:
-            return cue_points[-1]
-
-        # Default to end of track
-        return len(segment) / 1000.0
+        _, time = self._get_exit_point_with_type(track, cue_points, segment)
+        return time
 
     def _get_intro_point(self, track: TrackMetadata, cue_points: List[float]) -> Optional[float]:
         """Get the intro end point for a track (in seconds)."""
