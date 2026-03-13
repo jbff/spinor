@@ -155,6 +155,9 @@ class Database:
         """
         Check if file needs re-analysis.
 
+        Uses file_hash as the primary change detector since mtime can be
+        unreliable across filesystems and during rapid operations.
+
         Args:
             path: File path
             mtime: File modification time
@@ -165,13 +168,14 @@ class Database:
         """
         cursor = self.conn.cursor()
         cursor.execute(
-            "SELECT file_mtime, file_hash FROM tracks WHERE path = ?",
+            "SELECT file_hash FROM tracks WHERE path = ?",
             (path,)
         )
         row = cursor.fetchone()
         if row is None:
             return True
-        return row["file_mtime"] != mtime or row["file_hash"] != file_hash
+        # Hash is the authoritative check - mtime is just a quick filter
+        return row["file_hash"] != file_hash
 
     def delete(self, track_id: int):
         """Delete a track by ID."""

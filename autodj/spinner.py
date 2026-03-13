@@ -1,12 +1,15 @@
 import json
 import random
-from typing import List, Dict, Optional
+from typing import List, Dict, Optional, TYPE_CHECKING
 from autodj.models import TrackMetadata
+
+if TYPE_CHECKING:
+    from autodj.database import Database
 
 class Spinner:
     # Mapping from Librosa pitch classes to Camelot Wheel
     # pitch_classes = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
-    
+
     # Redefine more robustly to avoid confusion
     CAMELOT_MAPPING = {
         "C": "8B", "C#": "3B", "D": "10B", "D#": "5B", "E": "12B", "F": "7B",
@@ -21,10 +24,48 @@ class Spinner:
     def __init__(self, metadata_path: str):
         self.tracks = self._load_metadata(metadata_path)
 
+    @classmethod
+    def from_database(cls, db: 'Database') -> 'Spinner':
+        """Create a Spinner from a Database instance."""
+        instance = cls.__new__(cls)
+        instance.tracks = instance._load_from_database(db)
+        return instance
+
     def _load_metadata(self, path: str) -> List[TrackMetadata]:
         with open(path, 'r', encoding='utf-8') as f:
             data = json.load(f)
         return [TrackMetadata(**d) for d in data]
+
+    def _load_from_database(self, db: 'Database') -> List[TrackMetadata]:
+        """Load tracks from database."""
+        tracks_data = db.get_all()
+        result = []
+        for row in tracks_data:
+            # Parse JSON fields
+            energy_profile = json.loads(row.get('energy_profile', '[]'))
+            cue_points = json.loads(row.get('cue_points', '[]'))
+            drops = json.loads(row.get('drop_times', '[]'))
+            breakdowns = json.loads(row.get('breakdown_times', '[]'))
+
+            track = TrackMetadata(
+                path=row['path'],
+                bpm=row['bpm'],
+                key=row['key'],
+                energy_profile=energy_profile,
+                cue_points=cue_points,
+                bpm_confidence=row.get('bpm_confidence'),
+                key_confidence=row.get('key_confidence'),
+                key_mode=row.get('key_mode'),
+                danceability=row.get('danceability'),
+                drops=drops,
+                breakdowns=breakdowns,
+                intro_end=row.get('intro_end'),
+                outro_start=row.get('outro_start'),
+                file_mtime=row.get('file_mtime'),
+                file_hash=row.get('file_hash')
+            )
+            result.append(track)
+        return result
 
     def _get_camelot_key(self, key: str) -> str:
         return self.CAMELOT_MAPPING.get(key, "8B") # Default to 8B if unknown

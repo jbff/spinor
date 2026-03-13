@@ -101,12 +101,12 @@ def test_database_needs_analysis():
         )
         db.insert(track, file_mtime=1000.0, file_hash="abc123")
 
-        # Same mtime/hash = should NOT need re-scan
-        needs_scan = db.needs_analysis("/music/track.mp3", 1000.0, "abc123")
+        # Same hash = should NOT need re-scan (mtime doesn't matter)
+        needs_scan = db.needs_analysis("/music/track.mp3", 1001.0, "abc123")
         assert needs_scan is False
 
-        # Different mtime = needs scan
-        needs_scan = db.needs_analysis("/music/track.mp3", 1001.0, "abc123")
+        # Different hash = needs scan
+        needs_scan = db.needs_analysis("/music/track.mp3", 1000.0, "different_hash")
         assert needs_scan is True
 
         # New file = needs scan

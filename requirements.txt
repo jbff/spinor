@@ -2,3 +2,8 @@ librosa
 pydub
 numpy
 scipy
+soundfile
+
+# Optional: Essentia for professional-grade audio analysis
+# Install with: pip install essentia
+# essentia  # Uncomment if you have Essentia installed
