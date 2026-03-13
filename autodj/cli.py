@@ -8,6 +8,7 @@ from autodj.spinner import Spinner
 from autodj.engines.pydub_engine import PydubAudioEngine
 from autodj.database import Database
 from autodj.providers import get_provider
+from autodj.models import MixStyle
 
 
 def cmd_scan(args):
@@ -35,15 +36,22 @@ def cmd_scan(args):
 
 def cmd_spin(args):
     """Handle the spin command."""
+    # Determine style
+    if args.style:
+        style = MixStyle(args.style)
+    else:
+        # Auto-detect based on track count
+        style = MixStyle.auto_detect(args.count)
+
     # Determine if using database or JSON
     if args.db:
         db = Database(args.db)
-        spinner = Spinner.from_database(db)
+        spinner = Spinner.from_database(db, style=style)
     elif args.metadata:
         if not os.path.exists(args.metadata):
             print(f"Error: {args.metadata} does not exist. Run 'scan' first.")
             sys.exit(1)
-        spinner = Spinner(args.metadata)
+        spinner = Spinner(args.metadata, style=style)
     else:
         print("Error: Specify either --db or --metadata")
         sys.exit(1)
@@ -209,6 +217,8 @@ def main():
     spin_parser.add_argument("--output", type=str, default="mix.mp3", help="Output file path")
     spin_parser.add_argument("--start", type=str, help="Starting track path")
     spin_parser.add_argument("--eq", action="store_true", help="Use EQ crossfade for transitions")
+    spin_parser.add_argument("--style", type=str, choices=["journey", "contextual"],
+                            default=None, help="Mix style (auto-detected if not specified)")
 
     # Database command group
     db_parser = subparsers.add_parser("db", help="Database management commands")
