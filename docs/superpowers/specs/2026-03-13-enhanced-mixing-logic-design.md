@@ -72,29 +72,169 @@ def is_harmonic_match(key1, conf1, key2, conf2):
 
 #### Danceability & Energy Scoring
 
-Score candidates by combining multiple factors:
+Score candidates by combining multiple factors with consistent weights:
 
 ```python
-def score_candidate(current, candidate):
+# Constants
+MAX_DANCEABILITY_DIFF = 3.0  # Empirical threshold for "completely different danceability"
+
+def score_candidate(current, candidate, position: float, style: MixStyle):
+    """
+    Score a candidate track for selection.
+
+    Weights:
+    - Danceability: 0.3
+    - Energy: 0.5
+    - Confidence: 0.2
+    """
     score = 0.0
 
     # Danceability similarity (weight: 0.3)
-    dance_diff = abs(current.danceability - candidate.danceability)
-    score += 0.3 * (1.0 - min(dance_diff / 3.0, 1.0))
+    dance_diff = abs((current.danceability or 1.5) - (candidate.danceability or 1.5))
+    dance_score = 1.0 - min(dance_diff / MAX_DANCEABILITY_DIFF, 1.0)
+    score += 0.3 * dance_score
 
-    # Energy progression (weight: 0.4)
-    energy_score = score_energy_transition(current, candidate)
-    score += 0.4 * energy_score
+    # Energy progression (weight: 0.5)
+    energy_score = score_energy(current, candidate, position, style)
+    score += 0.5 * energy_score
 
-    # Key compatibility bonus (weight: 0.2)
-    key_score = score_key_compatibility(current, candidate)
-    score += 0.2 * key_score
-
-    # Confidence bonus (weight: 0.1)
-    avg_confidence = (current.bpm_confidence + candidate.bpm_confidence) / 2
-    score += 0.1 * avg_confidence
+    # Confidence bonus (weight: 0.2)
+    avg_conf = ((current.bpm_confidence or 0.5) + (candidate.bpm_confidence or 0.5)) / 2
+    score += 0.2 * avg_conf
 
     return score
+
+
+def score_energy(current, candidate, position: float, style: MixStyle) -> float:
+    """
+    Score energy transition based on mix style.
+
+    Args:
+        current: Current track metadata
+        candidate: Candidate track metadata
+        position: Position in mix (0.0-1.0)
+        style: Mix style (JOURNEY or CONTEXTUAL)
+
+    Returns:
+        Score from 0.0 to 1.0
+    """
+    current_energy = get_avg_energy(current)
+    candidate_energy = get_avg_energy(candidate)
+
+    # Clamp position to valid range
+    position = max(0.0, min(1.0, position))
+
+    if style == MixStyle.JOURNEY:
+        # For journey, score how well candidate matches target energy
+        target = EnergyArc.journey_target(position)
+        diff = abs(candidate_energy - target)
+        return max(0.0, 1.0 - diff * 2)  # Linear falloff from target
+    else:
+        # For contextual, prefer similar energy with slight build
+        return EnergyArc.contextual_score(current_energy, candidate_energy)
+
+
+def score_key_compatibility(current, candidate, key_matcher) -> float:
+    """
+    Score key compatibility. Higher score for better matches.
+
+    Returns:
+        1.0 for strict match (same key or adjacent)
+        0.8 for extended match (±2 numbers)
+        0.5 for low confidence (any key accepted)
+        0.0 for incompatible (shouldn't happen after filtering)
+    """
+    min_conf = min(current.key_confidence or 0.5, candidate.key_confidence or 0.5)
+
+    if min_conf < 0.6:
+        return 0.5  # Low confidence, any key is acceptable
+
+    c1 = key_matcher.to_camelot(current.key, current.key_mode)
+    c2 = key_matcher.to_camelot(candidate.key, candidate.key_mode)
+
+    if key_matcher._strict_match(c1, c2):
+        return 1.0
+    elif key_matcher._extended_match(c1, c2):
+        return 0.8
+    else:
+        return 0.0
+
+
+def get_avg_energy(track: TrackMetadata) -> float:
+    """Get average energy from energy profile."""
+    if track.energy_profile and len(track.energy_profile) > 0:
+        return sum(track.energy_profile) / len(track.energy_profile)
+    return 0.5  # Default medium energy
+```
+
+#### First Track Selection
+
+When there is no "current" track (first track in sequence), select based on mix style:
+
+```python
+def pick_first_track(self, style: MixStyle) -> TrackMetadata:
+    """Pick initial track based on mix style."""
+    if style == MixStyle.JOURNEY:
+        # Start with lower energy track (build phase)
+        candidates = sorted(self.tracks, key=lambda t: get_avg_energy(t))
+        return candidates[0]
+    else:
+        # Contextual: start with medium energy
+        median_energy = 0.5
+        candidates = sorted(self.tracks, key=lambda t: abs(get_avg_energy(t) - median_energy))
+        return candidates[0]
+```
+
+#### Empty Candidate Handling
+
+When `pick_next_track` returns `None`, the caller should handle gracefully:
+
+```python
+def create_sequence(self, start_track_path: str, count: int, style: MixStyle = None) -> List[TrackMetadata]:
+    """Create a sequence of tracks for mixing."""
+    if not self.tracks:
+        return []
+
+    # Auto-detect style if not specified
+    if style is None:
+        style = MixStyle.auto_detect(count)
+
+    # First track
+    if start_track_path:
+        current = next((t for t in self.tracks if t.path == start_track_path), None)
+        if not current:
+            current = self.pick_first_track(style)
+    else:
+        current = self.pick_first_track(style)
+
+    sequence = [current]
+
+    for i in range(1, count):
+        position = i / count  # 0.0 to 1.0
+        next_track = self.pick_next_track(current, exclude=[t.path for t in sequence], position=position)
+
+        if next_track is None:
+            # Fallback: relax constraints progressively
+            # First, try ignoring key constraints
+            next_track = self._pick_relaxed_key(current, exclude=[t.path for t in sequence])
+
+        if next_track is None:
+            # Second fallback: relax BPM tolerance
+            next_track = self._pick_relaxed_bpm(current, exclude=[t.path for t in sequence])
+
+        if next_track is None:
+            # Final fallback: random selection from remaining tracks
+            remaining = [t for t in self.tracks if t.path not in [x.path for x in sequence]]
+            if remaining:
+                next_track = random.choice(remaining)
+
+        if next_track is None:
+            break  # No more tracks available
+
+        sequence.append(next_track)
+        current = next_track
+
+    return sequence
 ```
 
 #### Mix Style
@@ -121,6 +261,9 @@ def journey_energy_target(position: float) -> float:
 
     Returns: target energy level (0.0 to 1.0)
     """
+    # Clamp position to valid range
+    position = max(0.0, min(1.0, position))
+
     if position < 0.4:
         # Build phase: 0.3 -> 0.8
         return 0.3 + position * 1.25
@@ -149,10 +292,10 @@ def contextual_energy_score(current_energy, candidate_energy):
         return 0.8 + diff  # 0.7 to 0.8
     # Energy boost (valid but lower priority)
     elif diff > 0.1:
-        return 0.6 - (diff - 0.1)
+        return max(0.2, 0.6 - (diff - 0.1))  # Clamp to minimum 0.2
     # Energy drop (avoid)
     else:
-        return 0.4 + diff  # < 0.3
+        return max(0.2, 0.4 + diff)  # Clamp to minimum 0.2
 ```
 
 ### 2. Mixing Logic (PydubAudioEngine)
@@ -176,7 +319,7 @@ def get_exit_point(track, cue_points, segment):
             return ('drop', drop)
 
     # Priority 2: Last breakdown before outro
-    for breakdown in reversed(track.breakpoints or []):
+    for breakdown in reversed(track.breakdowns or []):  # FIXED: was track.breakpoints
         if breakdown < track_duration - 30:
             return ('breakdown', breakdown)
 
@@ -318,6 +461,9 @@ class EnergyArc:
     @staticmethod
     def journey_target(position: float) -> float:
         """Energy target at position (0.0-1.0) for journey style."""
+        # Clamp position to valid range
+        position = max(0.0, min(1.0, position))
+
         if position < 0.4:
             return 0.3 + position * 1.25  # Build: 0.3 → 0.8
         elif position < 0.7:
@@ -335,7 +481,7 @@ class EnergyArc:
         elif -0.1 <= diff < 0:
             return 0.8 + diff  # Acceptable: similar or slightly lower
         elif diff > 0.1:
-            return 0.6 - (diff - 0.1) * 0.5  # Energy boost
+            return max(0.2, 0.6 - (diff - 0.1) * 0.5)  # Energy boost
         else:
             return max(0.2, 0.4 + diff)  # Energy drop (avoid)
 ```
@@ -351,11 +497,20 @@ class EnergyArc:
 @click.option('--style', type=click.Choice(['journey', 'contextual']),
               default=None, help='Mix style (auto-detected if not specified)')
 @click.option('--track-count', type=int, default=None,
-              help='Number of tracks (auto-detected from database)')
-def spin(style, track_count):
+              help='Number of tracks (overrides database count for auto-detection)')
+@click.pass_context
+def spin(ctx, style, track_count):
+    """Create a DJ mix from tracks in the database."""
+    db = ctx.obj['db']
+
+    # Get track count from database if not specified
+    actual_count = track_count or len(db.get_all())
+
     # Auto-detect style if not specified
     if style is None:
-        style = MixStyle.auto_detect(track_count or len(db.get_all()))
+        style = MixStyle.auto_detect(actual_count)
+    else:
+        style = MixStyle(style)
 
     spinner = Spinner.from_database(db, style=style)
     # ...
@@ -371,6 +526,19 @@ class Spinner:
         self.tracks = self._load_metadata(metadata_path)
         self.style = style or MixStyle.CONTEXTUAL
         self.key_matcher = ConfidenceWeightedKeyMatcher()
+
+    def pick_first_track(self, style: MixStyle = None) -> TrackMetadata:
+        """Pick initial track based on mix style."""
+        style = style or self.style
+        if style == MixStyle.JOURNEY:
+            # Start with lower energy track (build phase)
+            candidates = sorted(self.tracks, key=lambda t: get_avg_energy(t))
+            return candidates[0]
+        else:
+            # Contextual: start with medium energy
+            median_energy = 0.5
+            candidates = sorted(self.tracks, key=lambda t: abs(get_avg_energy(t) - median_energy))
+            return candidates[0]
 
     def pick_next_track(self, current: TrackMetadata, exclude: List[str] = None,
                         position: float = 0.5) -> Optional[TrackMetadata]:
@@ -405,26 +573,55 @@ class Spinner:
         def score(t):
             dance_score = self._score_danceability(current, t)
             energy_score = self._score_energy(current, t, position)
-            conf_score = (current.key_confidence or 0.5 + t.key_confidence or 0.5) / 2
+            conf_score = ((current.bpm_confidence or 0.5) + (t.bpm_confidence or 0.5)) / 2
             return dance_score * 0.3 + energy_score * 0.5 + conf_score * 0.2
 
         return sorted(candidates, key=score, reverse=True)
+
+    def _score_danceability(self, current: TrackMetadata, candidate: TrackMetadata) -> float:
+        """Score danceability similarity."""
+        curr_dance = current.danceability or 1.5
+        cand_dance = candidate.danceability or 1.5
+        diff = abs(curr_dance - cand_dance)
+        return max(0.0, 1.0 - diff / 3.0)
+
+    def _score_energy(self, current: TrackMetadata, candidate: TrackMetadata, position: float) -> float:
+        """Score energy transition based on mix style."""
+        curr_energy = get_avg_energy(current)
+        cand_energy = get_avg_energy(candidate)
+
+        position = max(0.0, min(1.0, position))
+
+        if self.style == MixStyle.JOURNEY:
+            target = EnergyArc.journey_target(position)
+            diff = abs(cand_energy - target)
+            return max(0.0, 1.0 - diff * 2)
+        else:
+            return EnergyArc.contextual_score(curr_energy, cand_energy)
 ```
 
 ### 5. Testing Strategy
 
 - Unit tests for `ConfidenceWeightedKeyMatcher` with various confidence levels
-- Unit tests for `EnergyArc.journey_target()` at different positions
+- Unit tests for `EnergyArc.journey_target()` at different positions (0, 0.25, 0.5, 0.75, 1.0)
 - Unit tests for `EnergyArc.contextual_score()` with various energy transitions
+- Unit tests for `Spinner._score_danceability()` with None values
+- Unit tests for `Spinner._score_energy()` with journey and contextual styles
 - Integration tests for `Spinner.pick_next_track()` with mock track data
-- Integration tests for `PydubAudioEngine.get_exit_point()` with various track structures
+- Integration tests for `Spinner.pick_first_track()` with journey and contextual styles
+- Integration tests for `Spinner.create_sequence()` fallback behavior
+- Integration tests for `PydubAudioEngine.get_exit_point()` with breakdowns
 
 ### 6. Migration Path
 
-1. Add new classes (`MixStyle`, `ConfidenceWeightedKeyMatcher`, `EnergyArc`)
-2. Update `Spinner.__init__` to accept `style` parameter
-3. Update `Spinner.pick_next_track` to use new scoring
-4. Update `PydubAudioEngine.get_exit_point` to use breakdowns
-5. Update CLI to support `--style` flag
-6. Add tests for new functionality
-7. Run full test suite to ensure no regressions
+1. Create `autodj/harmonic.py` with `ConfidenceWeightedKeyMatcher`
+2. Create `autodj/energy_arc.py` with `EnergyArc` class
+3. Add `MixStyle` enum to `autodj/models.py`
+4. Update `Spinner.__init__` to accept `style` parameter
+5. Add `pick_first_track` method to `Spinner`
+6. Update `Spinner.pick_next_track` to use new scoring
+7. Update `Spinner.create_sequence` with fallback handling
+8. Update `PydubAudioEngine._get_exit_point` to use breakdowns
+9. Update CLI to support `--style` flag
+10. Add tests for new functionality
+11. Run full test suite to ensure no regressions
