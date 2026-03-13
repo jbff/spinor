@@ -1,0 +1,214 @@
+{
+  "project": "AutoDJ",
+  "branchName": "ralph/enhanced-mixing-logic",
+  "description": "Enhanced Mixing Logic - Use all Essentia features (danceability, BPM/key confidence, key mode, breakdowns) for smarter track selection and mixing",
+  "userStories": [
+    {
+      "id": "US-001",
+      "title": "Add MixStyle enum",
+      "description": "As a developer, I need a MixStyle enum to represent the two mixing styles (journey and contextual) with auto-detection.",
+      "acceptanceCriteria": [
+        "MixStyle enum exists in autodj/models.py with JOURNEY and CONTEXTUAL values",
+        "auto_detect(track_count) class method returns JOURNEY for ≤12 tracks, CONTEXTUAL for >12",
+        "Typecheck passes"
+      ],
+      "priority": 1,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-002",
+      "title": "Create ConfidenceWeightedKeyMatcher class",
+      "description": "As a developer, I need a key matcher that adjusts strictness based on confidence scores.",
+      "acceptanceCriteria": [
+        "ConfidenceWeightedKeyMatcher class exists in autodj/harmonic.py",
+        "is_compatible(key1, conf1, key2, conf2) method returns True/False based on confidence",
+        "High confidence (≥0.8): Strict Camelot matching (±1 number, same number different letter)",
+        "Medium confidence (0.6-0.8): Extended matching (±2 numbers on same letter)",
+        "Low confidence (<0.6): Accepts any key",
+        "to_camelot(key, mode) converts key notation to Camelot wheel format",
+        "Typecheck passes"
+      ],
+      "priority": 2,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-003",
+      "title": "Create EnergyArc class",
+      "description": "As a developer, I need energy progression profiles for both mixing styles.",
+      "acceptanceCriteria": [
+        "EnergyArc class exists in autodj/energy_arc.py",
+        "journey_target(position: float) -> float returns target energy (0.3-0.9) for journey arc",
+        "contextual_score(current_energy, candidate_energy) -> float scores energy transitions",
+        "Position parameter is clamped to [0.0, 1.0] range",
+        "Typecheck passes"
+      ],
+      "priority": 3,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-004",
+      "title": "Add first track selection to Spinner",
+      "description": "As a user, I want AutoDJ to intelligently select the first track based on mix style.",
+      "acceptanceCriteria": [
+        "pick_first_track(style: MixStyle) method added to Spinner class",
+        "Journey style: Selects lowest energy track (for build phase)",
+        "Contextual style: Selects medium energy track",
+        "Typecheck passes"
+      ],
+      "priority": 4,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-005",
+      "title": "Update Spinner track scoring",
+      "description": "As a user, I want track selection to consider danceability, energy, and confidence.",
+      "acceptanceCriteria": [
+        "_score_danceability(current, candidate) calculates danceability similarity score",
+        "_score_energy(current, candidate, position) calculates energy transition score based on mix style",
+        "Total score weights: 0.3 danceability, 0.5 energy, 0.2 confidence",
+        "MAX_DANCEABILITY_DIFF = 3.0 constant defined with documentation",
+        "Typecheck passes"
+      ],
+      "priority": 5,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-006",
+      "title": "Update Spinner BPM filtering",
+      "description": "As a user, I want BPM tolerance to widen when confidence is low.",
+      "acceptanceCriteria": [
+        "Default BPM tolerance: ±5%",
+        "Widens to ±8% when BPM confidence < 0.6",
+        "_filter_by_bpm(current, exclude) method filters by confidence-weighted tolerance",
+        "Typecheck passes"
+      ],
+      "priority": 6,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-007",
+      "title": "Update Spinner key filtering",
+      "description": "As a user, I want key matching to use the confidence-weighted matcher.",
+      "acceptanceCriteria": [
+        "_filter_by_key(current, candidates) uses ConfidenceWeightedKeyMatcher",
+        "Passes both key and key_confidence to matcher",
+        "Passes key_mode for proper Camelot conversion",
+        "Typecheck passes"
+      ],
+      "priority": 7,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-008",
+      "title": "Add fallback handling for empty candidates",
+      "description": "As a user, I want AutoDJ to gracefully handle when no tracks match the criteria.",
+      "acceptanceCriteria": [
+        "When pick_next_track returns None, try relaxed key constraints first",
+        "Then try relaxed BPM tolerance",
+        "Finally, random selection from remaining tracks",
+        "If no tracks remain, end the mix gracefully",
+        "Typecheck passes"
+      ],
+      "priority": 8,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-009",
+      "title": "Update PydubAudioEngine exit point selection",
+      "description": "As a user, I want AutoDJ to use breakdowns as transition points when drops aren't available.",
+      "acceptanceCriteria": [
+        "_get_exit_point() checks track.breakdowns when track.drops is empty",
+        "Priority order: drop > breakdown > cue point > track end",
+        "Breakdowns must be at least 30 seconds before track end",
+        "Typecheck passes"
+      ],
+      "priority": 9,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-010",
+      "title": "Add --style CLI flag",
+      "description": "As a user, I want to override the auto-detected mix style.",
+      "acceptanceCriteria": [
+        "--style option added to autodj spin command",
+        "Choices: journey, contextual",
+        "Default: auto-detect based on track count",
+        "Style passed to Spinner initialization",
+        "Typecheck passes"
+      ],
+      "priority": 10,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-011",
+      "title": "Update Spinner create_sequence",
+      "description": "As a developer, I need the sequence creation to use the new track selection logic.",
+      "acceptanceCriteria": [
+        "create_sequence(start_path, count, style) accepts MixStyle parameter",
+        "Auto-detects style if not provided",
+        "Uses pick_first_track(style) for first track",
+        "Uses pick_next_track(current, exclude, position) for subsequent tracks",
+        "Handles empty candidates with fallback logic",
+        "Typecheck passes"
+      ],
+      "priority": 11,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-012",
+      "title": "Unit tests for ConfidenceWeightedKeyMatcher",
+      "description": "As a developer, I need tests for the key matcher confidence logic.",
+      "acceptanceCriteria": [
+        "Test strict matching at confidence ≥ 0.8",
+        "Test extended matching at confidence 0.6-0.8",
+        "Test any-key matching at confidence < 0.6",
+        "Test major/minor mode handling",
+        "Tests pass"
+      ],
+      "priority": 12,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-013",
+      "title": "Unit tests for EnergyArc",
+      "description": "As a developer, I need tests for both energy progression styles.",
+      "acceptanceCriteria": [
+        "Test journey_target() at positions 0.0, 0.25, 0.5, 0.75, 1.0",
+        "Test contextual_score() with various energy differences",
+        "Test position clamping (values < 0 and > 1)",
+        "Tests pass"
+      ],
+      "priority": 13,
+      "passes": false,
+      "notes": ""
+    },
+    {
+      "id": "US-014",
+      "title": "Integration tests for Spinner with new features",
+      "description": "As a developer, I need tests for the complete track selection flow.",
+      "acceptanceCriteria": [
+        "Test pick_first_track() with journey style",
+        "Test pick_first_track() with contextual style",
+        "Test pick_next_track() with BPM confidence variations",
+        "Test pick_next_track() with key confidence variations",
+        "Test fallback handling when no candidates match",
+        "Tests pass"
+      ],
+      "priority": 14,
+      "passes": false,
+      "notes": ""
+    }
+  ]
+}
