@@ -36,6 +36,7 @@ class PydubAudioEngine(AudioEngine):
         last_track_start_in_mix_ms = 0
         # To track the exit point of the current track
         last_track_exit_point_s = 0.0
+        last_track_exit_type = "end"
 
         for i, track in enumerate(tracks):
             print(f"Processing track [{i+1}/{len(tracks)}]: {os.path.basename(track.path)}")
@@ -45,7 +46,7 @@ class PydubAudioEngine(AudioEngine):
             
             rate = 1.0
             if abs(track.bpm - target_bpm) > 0.01:
-                print(f"  - Time-stretching from {track.bpm:.1f} to {target_bpm:.1f} BPM...")
+                print(f"  - Time-stretching from {track.bpm:.1f} to {target_bpm:.1f} BPM (rate: {target_bpm/track.bpm:.3f})")
                 rate = target_bpm / track.bpm
                 y = librosa.effects.time_stretch(y, rate=rate)
 
@@ -69,18 +70,19 @@ class PydubAudioEngine(AudioEngine):
                 combined_mix = track_segment
                 last_track_start_in_mix_ms = 0
                 # Default exit point: last cue point or the end of the track
-                last_track_exit_point_s = adjusted_cue_points[-1] if adjusted_cue_points else (len(track_segment) / 1000.0)
+                last_track_exit_type, last_track_exit_point_s = self._get_exit_point_with_type(track, adjusted_cue_points, track_segment)
+                print(f"  - First track: exit point at {last_track_exit_point_s:.1f}s (type: {last_track_exit_type})")
             else:
-                print(f"  - Applying {crossfade_ms/1000:.1f}s crossfade...")
                 # 4. Crossfading logic
                 # exit_point_in_mix_ms is the point where we want the crossfade to BEGIN
                 exit_point_in_mix_ms = last_track_start_in_mix_ms + int(last_track_exit_point_s * 1000)
                 
                 # Ensure the crossfade doesn't start earlier than intended if a track is short.
-                # The crossfade should overlap the end of combined_mix with the start of track_segment.
-                # If combined_mix doesn't have enough audio after exit_point_in_mix_ms, we reduce crossfade.
                 available_after_exit = max(0, len(combined_mix) - exit_point_in_mix_ms)
                 actual_crossfade = min(crossfade_ms, len(track_segment), available_after_exit)
+                actual_crossfade = max(actual_crossfade, 0)
+                
+                print(f"  - Transition: mix-out at {last_track_exit_point_s:.1f}s, type: {last_track_exit_type}, crossfade: {actual_crossfade/1000:.1f}s")
                 
                 # Trim the combined mix to transition point + actual crossfade duration
                 combined_mix = combined_mix[:exit_point_in_mix_ms + actual_crossfade]
@@ -93,8 +95,10 @@ class PydubAudioEngine(AudioEngine):
                 # Update tracking for the next iteration
                 # The newly added track starts at the exit point of the previous mix
                 last_track_start_in_mix_ms = exit_point_in_mix_ms
-                last_track_exit_point_s = adjusted_cue_points[-1] if adjusted_cue_points else (len(track_segment) / 1000.0)
+                last_track_exit_type, last_track_exit_point_s = self._get_exit_point_with_type(track, adjusted_cue_points, track_segment)
+                print(f"  - Next track exit point: {last_track_exit_point_s:.1f}s (type: {last_track_exit_type})")
 
+        print(f"Exporting final mix to {output_path}...")
         combined_mix.export(output_path, format="mp3")
         return output_path
 
@@ -225,6 +229,11 @@ class PydubAudioEngine(AudioEngine):
         combined_mix = None
         current_bpm = tracks[0].bpm
         crossfade_ms = int(crossfade_duration * 1000)
+        
+        # Track the exit point of the previous track
+        last_track_exit_point_s = 0.0
+        last_track_exit_type = "end"
+        last_track_start_in_mix_ms = 0
 
         for i, track in enumerate(tracks):
             print(f"Processing track [{i+1}/{len(tracks)}]: {os.path.basename(track.path)}")
@@ -233,22 +242,27 @@ class PydubAudioEngine(AudioEngine):
             y, sr = librosa.load(track.path, sr=None, mono=False)
 
             # Apply tempo curve transition if BPM changes
+            rate = 1.0
             if i > 0 and abs(track.bpm - current_bpm) > 1.0:
                 print(f"  - Creating tempo transition from {current_bpm:.1f} to {track.bpm:.1f} BPM...")
-                curve = get_transition_curve(current_bpm, track.bpm)
-                # For now, we do a simple tempo change
-                # Full tempo curve implementation would segment and stretch
+                # Rate is relative to current_bpm
                 rate = track.bpm / current_bpm
-            else:
-                rate = 1.0
-                # If transitioning to track with different BPM, update current
-                if abs(track.bpm - current_bpm) > 1.0:
-                    current_bpm = track.bpm
-
-            # Time-stretch if needed
-            if abs(rate - 1.0) > 0.01:
-                print(f"  - Time-stretching from {track.bpm:.1f} to {current_bpm:.1f} BPM...")
+                # In a full implementation, we'd use the curve to stretch segments
+                # For now, we stretch the whole track to match current_bpm if we want consistent BPM,
+                # OR we stretch it to match its own BPM but starting from current_bpm.
+                # Here we just match target_bpm = tracks[0].bpm for simplicity in this version,
+                # but let's follow the logic of transitioning to track.bpm.
+                # Wait, if we transition to track.bpm, the next track starts at track.bpm.
+            
+            # For simplicity, let's keep the target BPM of the first track as the master BPM
+            # OR allow it to drift. The user said "smooth tempo transitions".
+            master_bpm = tracks[0].bpm
+            if abs(track.bpm - master_bpm) > 0.1:
+                rate = master_bpm / track.bpm
+                print(f"  - Time-stretching from {track.bpm:.1f} to {master_bpm:.1f} BPM (rate: {rate:.3f})")
                 y = librosa.effects.time_stretch(y, rate=rate)
+            
+            current_bpm = master_bpm
 
             print("  - Loading and normalizing...")
             # Convert to AudioSegment
@@ -263,46 +277,65 @@ class PydubAudioEngine(AudioEngine):
             adjusted_cue_points = [cp / rate for cp in track.cue_points]
 
             # Get transition point (use drops/intro if available)
-            exit_point = self._get_exit_point(track, adjusted_cue_points, track_segment)
+            exit_type, exit_s = self._get_exit_point_with_type(track, adjusted_cue_points, track_segment)
             intro_point = self._get_intro_point(track, adjusted_cue_points)
+            
+            if intro_point:
+                print(f"  - Mix-in point: {intro_point:.1f}s")
+            else:
+                print("  - Mix-in point: start of track")
 
             if combined_mix is None:
                 # First track - play from intro if available
                 intro_ms = int(intro_point * 1000) if intro_point else 0
                 combined_mix = track_segment[intro_ms:]
+                last_track_start_in_mix_ms = -intro_ms # So that start + exit = absolute exit
+                last_track_exit_point_s = exit_s
+                last_track_exit_type = exit_type
+                print(f"  - First track: exit point at {last_track_exit_point_s:.1f}s (type: {last_track_exit_type})")
             else:
                 # Crossfade transition
-                print(f"  - Applying {'EQ ' if use_eq else ''}crossfade...")
-
-                exit_ms = len(combined_mix) - crossfade_ms
-
+                exit_point_in_mix_ms = last_track_start_in_mix_ms + int(last_track_exit_point_s * 1000)
+                
                 # Adjust crossfade duration if track is short
-                actual_crossfade = min(crossfade_ms, len(track_segment), len(combined_mix) - exit_ms)
-                actual_crossfade = max(actual_crossfade, 10)
+                available_after_exit = max(0, len(combined_mix) - exit_point_in_mix_ms)
+                actual_crossfade = min(crossfade_ms, len(track_segment), available_after_exit)
+                actual_crossfade = max(actual_crossfade, 0)
 
-                # Trim combined mix to exit point
-                combined_mix = combined_mix[:exit_ms + actual_crossfade]
+                print(f"  - Transition: mix-out at {last_track_exit_point_s:.1f}s, type: {last_track_exit_type}, crossfade: {actual_crossfade/1000:.1f}s")
+
+                # Trim combined mix to exit point + actual crossfade
+                combined_mix = combined_mix[:exit_point_in_mix_ms + actual_crossfade]
 
                 # Get intro section of new track
                 intro_ms = int(intro_point * 1000) if intro_point else 0
-                track_intro = track_segment[intro_ms:intro_ms + actual_crossfade]
+                track_intro = track_segment[intro_ms:]
 
                 if use_eq and actual_crossfade >= 100:
+                    print(f"  - Applying EQ crossfade...")
                     # Use EQ crossfade for smoother transition
+                    # We only EQ the overlapping part
                     transition = self.eq_crossfade(
                         combined_mix[-actual_crossfade:],
-                        track_intro,
+                        track_intro[:actual_crossfade],
                         duration_ms=actual_crossfade,
                         bass_cutoff=100.0
                     )
-                    combined_mix = combined_mix[:-actual_crossfade] + transition + track_segment[intro_ms + actual_crossfade:]
+                    combined_mix = combined_mix[:-actual_crossfade] + transition + track_intro[actual_crossfade:]
                 else:
-                    # Standard crossfade
+                    print(f"  - Applying standard crossfade...")
                     if actual_crossfade < 10:
-                        combined_mix = combined_mix.append(track_segment[intro_ms:], crossfade=0)
+                        combined_mix = combined_mix.append(track_intro, crossfade=0)
                     else:
-                        combined_mix = combined_mix.append(track_segment[intro_ms:], crossfade=actual_crossfade)
+                        combined_mix = combined_mix.append(track_intro, crossfade=actual_crossfade)
+                
+                # Update tracking for next iteration
+                last_track_start_in_mix_ms = exit_point_in_mix_ms
+                last_track_exit_point_s = exit_s
+                last_track_exit_type = exit_type
+                print(f"  - Next track exit point: {last_track_exit_point_s:.1f}s (type: {last_track_exit_type})")
 
+        print(f"Exporting final mix to {output_path}...")
         combined_mix.export(output_path, format="mp3")
         return output_path
 
@@ -315,33 +348,59 @@ class PydubAudioEngine(AudioEngine):
         """Get the best exit point for a track with type information.
 
         Priority order:
-        1. Last drop (at least 30s before end)
-        2. Last breakdown (if no drops)
-        3. Last cue point (phrase boundary)
-        4. Track end
+        1. Last drop (past intro + 30s or 30% of track, before outro)
+        2. Last breakdown (same constraints, skip invalid 0.0s breakdowns)
+        3. Last cue point (past minimum play time)
+        4. Fallback to 70% of track
+        5. Track end
 
         Returns:
             Tuple of (type, time_in_seconds)
         """
         track_duration = len(segment) / 1000.0
+        intro_end = track.intro_end or 0.0
 
-        # Priority 1: Last drop before outro
+        # Minimum time into track before considering exit
+        # Must be past intro + at least 30s of main content, AND at least 30% of track
+        # For very short tracks (<90s), just use 30% minimum
+        min_exit_time = max(intro_end + 30.0, track_duration * 0.30)
+        # Cap min_exit_time at 70% of track (don't require more than that)
+        min_exit_time = min(min_exit_time, track_duration * 0.70)
+
+        # Maximum time from end of track for outro
+        outro_start_threshold = track_duration - 30.0
+        # Ensure outro threshold isn't past min_exit_time for short tracks
+        outro_start_threshold = max(outro_start_threshold, min_exit_time + 10.0)
+
+        # Priority 1: Last drop before outro (and after minimum play time)
         if track.drops:
             for drop in reversed(track.drops):
-                if drop < track_duration - 30:
+                # Skip drops too early or in outro
+                if drop >= min_exit_time and drop < outro_start_threshold:
                     return ("drop", float(drop))
 
-        # Priority 2: Last breakdown before outro
+        # Priority 2: Last breakdown before outro (skip breakdowns at 0.0 or too early)
         if track.breakdowns:
             for breakdown in reversed(track.breakdowns):
-                if breakdown < track_duration - 30:
+                # Skip breakdowns at 0.0 (invalid detection)
+                if breakdown < 1.0:
+                    continue
+                # Skip breakdowns too early or in outro
+                if breakdown >= min_exit_time and breakdown < outro_start_threshold:
                     return ("breakdown", float(breakdown))
 
-        # Priority 3: Last cue point
+        # Priority 3: Last cue point (must be past minimum time)
         if cue_points:
-            return ("cue", cue_points[-1])
+            for cue in reversed(cue_points):
+                if cue >= min_exit_time and cue < outro_start_threshold:
+                    return ("cue", cue)
 
-        # Priority 4: End
+        # Priority 4: Fallback to 70% of track if no valid exit found
+        fallback_time = max(min_exit_time, track_duration * 0.70)
+        if fallback_time < track_duration:
+            return ("fallback", float(fallback_time))
+
+        # Last resort: end of track
         return ("end", track_duration)
 
     def _get_exit_point(

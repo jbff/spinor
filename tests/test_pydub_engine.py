@@ -20,10 +20,10 @@ def test_mix_basic(engine):
     with patch('librosa.load') as mock_load:
         # Return dummy numpy array and sample rate
         mock_load.return_value = (np.zeros(44100), 44100)
-        
+
         # Mock soundfile.write
         with patch('soundfile.write') as mock_sf_write:
-            
+
             # Mock pydub.AudioSegment.from_file
             with patch('pydub.AudioSegment.from_file') as mock_from_file:
                 mock_seg1 = MagicMock()
@@ -31,28 +31,28 @@ def test_mix_basic(engine):
                 # Simulate segments of length 30s and 40s
                 mock_seg1.__len__.return_value = 30000
                 mock_seg2.__len__.return_value = 40000
-                
+
                 # Mock normalization and append
                 mock_seg1.normalize.return_value = mock_seg1
                 mock_seg2.normalize.return_value = mock_seg2
-                
+
                 mock_combined = MagicMock()
                 mock_seg1.append.return_value = mock_combined
-                
+
                 # Mock slicing - returning self for simplicity
                 mock_seg1.__getitem__.return_value = mock_seg1
-                
+
                 mock_from_file.side_effect = [mock_seg1, mock_seg2]
-                
+
                 output_path = engine.mix(tracks, output_path="custom.mp3")
-                
+
                 assert output_path == "custom.mp3"
                 # Verify export was called
                 mock_combined.export.assert_called_once_with("custom.mp3", format="mp3")
                 # Verify append was called for the second track with correct crossfade
                 mock_seg1.append.assert_called_once_with(mock_seg2, crossfade=5000)
-                # Verify it sliced at exit point (20s) + crossfade (5s) = 25s
-                mock_seg1.__getitem__.assert_called_with(slice(None, 25000, None))
+                # Exit point is fallback at 70% of 30s = 21s, plus 5s crossfade = 26s
+                mock_seg1.__getitem__.assert_called_with(slice(None, 26000, None))
 
 def test_mix_stereo(engine):
     # Mock track data

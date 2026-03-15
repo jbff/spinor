@@ -152,6 +152,11 @@ class EssentiaFeatureProvider(FeatureProvider):
         avg_energy = np.mean(energy_profile)
         threshold = max(energy_profile) * 0.3
 
+        # Minimum time into track for valid events (at least 5 seconds)
+        min_event_time = 5.0
+        # Respect intro_end if detected, otherwise use minimum time
+        effective_intro = max(intro_end or 0.0, min_event_time)
+
         # Find drops: energy spikes after low-energy regions
         for i in range(2, len(energy_profile) - 1):
             # Drop: sudden energy increase after low energy
@@ -160,9 +165,10 @@ class EssentiaFeatureProvider(FeatureProvider):
                 energy_profile[i-2] < avg_energy * 0.8):
                 drop_time = (i / len(energy_profile)) * total_duration
 
-                # Skip if in intro or outro region
-                if intro_end and drop_time < intro_end:
+                # Skip if too early (before intro or minimum time)
+                if drop_time < effective_intro:
                     continue
+                # Skip if in outro region
                 if outro_start and drop_time > outro_start:
                     continue
 
@@ -176,8 +182,8 @@ class EssentiaFeatureProvider(FeatureProvider):
             energy = energy_profile[i]
             time = (i / len(energy_profile)) * total_duration
 
-            # Skip intro/outro regions
-            if intro_end and time < intro_end:
+            # Skip intro/outro regions and first few seconds
+            if time < effective_intro:
                 continue
             if outro_start and time > outro_start:
                 continue
