@@ -50,9 +50,10 @@ def test_mix_basic(engine):
                 # Verify export was called
                 mock_combined.export.assert_called_once_with("custom.mp3", format="mp3")
                 # Verify append was called for the second track with correct crossfade
-                mock_seg1.append.assert_called_once_with(mock_seg2, crossfade=5000)
-                # Exit point is fallback at 70% of 30s = 21s, plus 5s crossfade = 26s
-                mock_seg1.__getitem__.assert_called_with(slice(None, 26000, None))
+                # Default is 16 beats at 120 BPM = 8000ms
+                mock_seg1.append.assert_called_once_with(mock_seg2, crossfade=8000)
+                # Exit point is fallback at 70% of 30s = 21s, plus 8s crossfade = 29s
+                mock_seg1.__getitem__.assert_called_with(slice(None, 29000, None))
 
 def test_mix_stereo(engine):
     # Mock track data
@@ -168,3 +169,86 @@ def test_mix_tempo_matching(engine):
 def test_mix_no_tracks(engine):
     with pytest.raises(ValueError, match="No tracks provided for mixing."):
         engine.mix([])
+
+def test_mix_beat_based_crossfade(engine):
+    """mix() uses beat-based crossfade calculation."""
+    # 16 beats at 120 BPM = 16 * 60000 / 120 = 8000ms
+    tracks = [
+        TrackMetadata(path="track1.mp3", bpm=120.0, key="C", energy_profile=[], cue_points=[10.0]),
+        TrackMetadata(path="track2.mp3", bpm=120.0, key="G", energy_profile=[], cue_points=[10.0])
+    ]
+
+    with patch('librosa.load', return_value=(np.zeros(44100), 44100)):
+        with patch('soundfile.write'):
+            with patch('pydub.AudioSegment.from_file') as mock_from_file:
+                mock_seg1 = MagicMock()
+                mock_seg2 = MagicMock()
+                mock_seg1.__len__.return_value = 30000
+                mock_seg2.__len__.return_value = 40000
+                mock_seg1.normalize.return_value = mock_seg1
+                mock_seg2.normalize.return_value = mock_seg2
+                mock_seg1.__getitem__.return_value = mock_seg1
+                mock_from_file.side_effect = [mock_seg1, mock_seg2]
+
+                mock_combined = MagicMock()
+                mock_seg1.append.return_value = mock_combined
+
+                engine.mix(tracks, crossfade_beats=16)
+
+                # 16 beats at 120 BPM = 8000ms
+                mock_seg1.append.assert_called_once_with(mock_seg2, crossfade=8000)
+
+def test_mix_custom_beat_count(engine):
+    """mix() respects custom crossfade_beats parameter."""
+    # 8 beats at 120 BPM = 8 * 60000 / 120 = 4000ms
+    tracks = [
+        TrackMetadata(path="track1.mp3", bpm=120.0, key="C", energy_profile=[], cue_points=[10.0]),
+        TrackMetadata(path="track2.mp3", bpm=120.0, key="G", energy_profile=[], cue_points=[10.0])
+    ]
+
+    with patch('librosa.load', return_value=(np.zeros(44100), 44100)):
+        with patch('soundfile.write'):
+            with patch('pydub.AudioSegment.from_file') as mock_from_file:
+                mock_seg1 = MagicMock()
+                mock_seg2 = MagicMock()
+                mock_seg1.__len__.return_value = 30000
+                mock_seg2.__len__.return_value = 40000
+                mock_seg1.normalize.return_value = mock_seg1
+                mock_seg2.normalize.return_value = mock_seg2
+                mock_seg1.__getitem__.return_value = mock_seg1
+                mock_from_file.side_effect = [mock_seg1, mock_seg2]
+
+                mock_combined = MagicMock()
+                mock_seg1.append.return_value = mock_combined
+
+                engine.mix(tracks, crossfade_beats=8)
+
+                # 8 beats at 120 BPM = 4000ms
+                mock_seg1.append.assert_called_once_with(mock_seg2, crossfade=4000)
+
+def test_mix_zero_beats_fallback(engine):
+    """mix() falls back to default 16 beats when crossfade_beats <= 0."""
+    tracks = [
+        TrackMetadata(path="track1.mp3", bpm=120.0, key="C", energy_profile=[], cue_points=[10.0]),
+        TrackMetadata(path="track2.mp3", bpm=120.0, key="G", energy_profile=[], cue_points=[10.0])
+    ]
+
+    with patch('librosa.load', return_value=(np.zeros(44100), 44100)):
+        with patch('soundfile.write'):
+            with patch('pydub.AudioSegment.from_file') as mock_from_file:
+                mock_seg1 = MagicMock()
+                mock_seg2 = MagicMock()
+                mock_seg1.__len__.return_value = 30000
+                mock_seg2.__len__.return_value = 40000
+                mock_seg1.normalize.return_value = mock_seg1
+                mock_seg2.normalize.return_value = mock_seg2
+                mock_seg1.__getitem__.return_value = mock_seg1
+                mock_from_file.side_effect = [mock_seg1, mock_seg2]
+
+                mock_combined = MagicMock()
+                mock_seg1.append.return_value = mock_combined
+
+                engine.mix(tracks, crossfade_beats=0)
+
+                # Falls back to 16 beats at 120 BPM = 8000ms
+                mock_seg1.append.assert_called_once_with(mock_seg2, crossfade=8000)

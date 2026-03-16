@@ -11,16 +11,14 @@ from autodj.models import TrackMetadata
 from autodj.tempo_curve import TempoCurve, CurveType, get_transition_curve
 
 class PydubAudioEngine(AudioEngine):
-    def mix(self, tracks: List[TrackMetadata], output_path: str = "mix.mp3") -> str:
+    def mix(self, tracks: List[TrackMetadata], output_path: str = "mix.mp3", crossfade_beats: int = 16) -> str:
         """
         Mixes a list of tracks into a single audio file with tempo matching and crossfading.
-        
-        For each track, it:
-        1. Loads the audio.
-        2. Adjusts the tempo to match the target BPM (from the first track) using librosa.
-        3. Converts the audio to a pydub AudioSegment.
-        4. Normalizes the gain.
-        5. Crossfades it with the previous mix at a phrase boundary (cue point).
+
+        Args:
+            tracks: List of tracks to mix
+            output_path: Output file path
+            crossfade_beats: Crossfade duration in beats (default: 16)
         """
         if not tracks:
             raise ValueError("No tracks provided for mixing.")
@@ -28,9 +26,12 @@ class PydubAudioEngine(AudioEngine):
         # Target BPM is the BPM of the first track
         target_bpm = tracks[0].bpm
         combined_mix = None
-        
-        # 5-second crossfade
-        crossfade_ms = 5000
+
+        # Validate crossfade_beats and calculate duration
+        if crossfade_beats <= 0:
+            crossfade_beats = 16
+        # beats * 60000ms / bpm = crossfade in milliseconds
+        crossfade_ms = int(crossfade_beats * 60000 / target_bpm)
 
         # To track where the current track starts relative to the start of the entire mix
         last_track_start_in_mix_ms = 0
