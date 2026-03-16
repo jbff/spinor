@@ -75,15 +75,26 @@ def test_mix_with_curves_no_eq(engine, mock_tracks, tmp_path):
     assert os.path.exists(output)
 
 
-def test_mix_with_curves_custom_crossfade(engine, mock_tracks, tmp_path):
-    """mix_with_curves accepts custom crossfade duration."""
+def test_mix_with_curves_beat_based_crossfade(engine, mock_tracks, tmp_path):
+    """mix_with_curves uses beat-based crossfade calculation."""
+    # mock_tracks have BPM 120, 124, 128 - first track is 120
+    # 16 beats at 120 BPM = 16 * 60000 / 120 = 8000ms
+    output = str(tmp_path / "output_beats.mp3")
+    result = engine.mix_with_curves(mock_tracks, output_path=output, crossfade_beats=16)
+
+    assert result == output
+    assert os.path.exists(output)
+
+
+def test_mix_with_curves_custom_beats(engine, mock_tracks, tmp_path):
+    """mix_with_curves accepts custom crossfade_beats."""
+    # 8 beats at 120 BPM = 4000ms
     output = str(tmp_path / "output_custom.mp3")
     result = engine.mix_with_curves(
         mock_tracks,
         output_path=output,
-        crossfade_duration=5.0
+        crossfade_beats=8
     )
-
     assert result == output
 
 

@@ -205,7 +205,7 @@ class PydubAudioEngine(AudioEngine):
         tracks: List[TrackMetadata],
         output_path: str = "mix.mp3",
         use_eq: bool = True,
-        crossfade_duration: float = 5.0
+        crossfade_beats: int = 16
     ) -> str:
         """
         Mix tracks with smooth tempo transitions and optional EQ mixing.
@@ -219,7 +219,7 @@ class PydubAudioEngine(AudioEngine):
             tracks: List of tracks to mix
             output_path: Output file path
             use_eq: Whether to use EQ crossfade (default: True)
-            crossfade_duration: Crossfade duration in seconds (default: 5.0)
+            crossfade_beats: Crossfade duration in beats (default: 16)
 
         Returns:
             Path to the output file
@@ -229,7 +229,12 @@ class PydubAudioEngine(AudioEngine):
 
         combined_mix = None
         current_bpm = tracks[0].bpm
-        crossfade_ms = int(crossfade_duration * 1000)
+        master_bpm = tracks[0].bpm
+
+        # Validate crossfade_beats and calculate duration
+        if crossfade_beats <= 0:
+            crossfade_beats = 16
+        crossfade_ms = int(crossfade_beats * 60000 / master_bpm)
         
         # Track the exit point of the previous track
         last_track_exit_point_s = 0.0
@@ -257,7 +262,6 @@ class PydubAudioEngine(AudioEngine):
             
             # For simplicity, let's keep the target BPM of the first track as the master BPM
             # OR allow it to drift. The user said "smooth tempo transitions".
-            master_bpm = tracks[0].bpm
             if abs(track.bpm - master_bpm) > 0.1:
                 rate = master_bpm / track.bpm
                 print(f"  - Time-stretching from {track.bpm:.1f} to {master_bpm:.1f} BPM (rate: {rate:.3f})")
