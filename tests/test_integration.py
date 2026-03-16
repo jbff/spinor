@@ -375,3 +375,112 @@ class TestEnhancedMixing:
 
         assert exit_type == "breakdown"
         assert exit_time == 90.0  # Last valid breakdown
+
+
+class TestBeatBasedCrossfade:
+    """Integration tests for beat-based crossfade CLI flags."""
+
+    def test_spin_default_eq_crossfade(self, tmp_path):
+        """spin command uses EQ crossfade by default with 16 beats."""
+        import sys
+        import time
+        from autodj.cli import main
+
+        # Create test database with tracks
+        db_path = str(tmp_path / "test.db")
+        db = Database(db_path)
+
+        # Create simple audio files
+        for i, bpm in enumerate([120, 124]):
+            sr = 44100
+            duration = 5
+            t = np.linspace(0, duration, int(sr * duration))
+            samples = np.sin(2 * np.pi * 440 * t)
+            samples = (samples * 32767 * 0.5).astype(np.int16)
+            audio = AudioSegment(samples.tobytes(), frame_rate=sr, sample_width=2, channels=1)
+            path = str(tmp_path / f"track{i}.mp3")
+            audio.export(path, format="mp3")
+
+            track = TrackMetadata(
+                path=path, bpm=float(bpm), key="Am",
+                energy_profile=[0.5] * 100, cue_points=[2.0, 4.0]
+            )
+            db.insert(track, file_mtime=time.time(), file_hash=f"test{i}")
+
+        db.close()
+
+        # Run spin command (--db is a global arg, must come before 'spin' subcommand)
+        output_path = str(tmp_path / "mix.mp3")
+        sys.argv = ["autodj", "--db", db_path, "spin", "--count", "2", "--output", output_path]
+        main()
+
+        # Verify output exists
+        assert os.path.exists(output_path)
+
+    def test_spin_no_eq_flag(self, tmp_path):
+        """spin command respects --no-eq flag."""
+        import sys
+        import time
+        from autodj.cli import main
+
+        # Create test database
+        db_path = str(tmp_path / "test.db")
+        db = Database(db_path)
+
+        for i, bpm in enumerate([120, 124]):
+            sr = 44100
+            duration = 5
+            t = np.linspace(0, duration, int(sr * duration))
+            samples = np.sin(2 * np.pi * 440 * t)
+            samples = (samples * 32767 * 0.5).astype(np.int16)
+            audio = AudioSegment(samples.tobytes(), frame_rate=sr, sample_width=2, channels=1)
+            path = str(tmp_path / f"track{i}.mp3")
+            audio.export(path, format="mp3")
+
+            track = TrackMetadata(
+                path=path, bpm=float(bpm), key="Am",
+                energy_profile=[0.5] * 100, cue_points=[2.0, 4.0]
+            )
+            db.insert(track, file_mtime=time.time(), file_hash=f"test{i}")
+
+        db.close()
+
+        output_path = str(tmp_path / "mix_no_eq.mp3")
+        sys.argv = ["autodj", "--db", db_path, "spin", "--count", "2", "--no-eq", "--output", output_path]
+        main()
+
+        assert os.path.exists(output_path)
+
+    def test_spin_custom_crossfade_beats(self, tmp_path):
+        """spin command respects --crossfade-beats flag."""
+        import sys
+        import time
+        from autodj.cli import main
+
+        # Create test database
+        db_path = str(tmp_path / "test.db")
+        db = Database(db_path)
+
+        for i, bpm in enumerate([120, 124]):
+            sr = 44100
+            duration = 5
+            t = np.linspace(0, duration, int(sr * duration))
+            samples = np.sin(2 * np.pi * 440 * t)
+            samples = (samples * 32767 * 0.5).astype(np.int16)
+            audio = AudioSegment(samples.tobytes(), frame_rate=sr, sample_width=2, channels=1)
+            path = str(tmp_path / f"track{i}.mp3")
+            audio.export(path, format="mp3")
+
+            track = TrackMetadata(
+                path=path, bpm=float(bpm), key="Am",
+                energy_profile=[0.5] * 100, cue_points=[2.0, 4.0]
+            )
+            db.insert(track, file_mtime=time.time(), file_hash=f"test{i}")
+
+        db.close()
+
+        output_path = str(tmp_path / "mix_8beats.mp3")
+        sys.argv = ["autodj", "--db", db_path, "spin", "--count", "2", "--crossfade-beats", "8", "--output", output_path]
+        main()
+
+        assert os.path.exists(output_path)
