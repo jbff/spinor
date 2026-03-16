@@ -63,3 +63,45 @@ class TestCLIStyle:
 
         # Check that choices are mentioned
         assert 'journey' in help_output.lower() or 'contextual' in help_output.lower()
+
+
+def test_spin_crossfade_beats_in_help():
+    """spin command has --crossfade-beats option."""
+    from autodj.cli import main
+    import sys
+    from io import StringIO
+
+    old_stdout = sys.stdout
+    sys.stdout = StringIO()
+    try:
+        sys.argv = ['autodj', 'spin', '--help']
+        try:
+            main()
+        except SystemExit:
+            pass
+        help_output = sys.stdout.getvalue()
+    finally:
+        sys.stdout = old_stdout
+
+    assert '--crossfade-beats' in help_output or 'crossfade-beats' in help_output.lower()
+
+
+def test_spin_no_eq_in_help():
+    """spin command has --no-eq option."""
+    from autodj.cli import main
+    import sys
+    from io import StringIO
+
+    old_stdout = sys.stdout
+    sys.stdout = StringIO()
+    try:
+        sys.argv = ['autodj', 'spin', '--help']
+        try:
+            main()
+        except SystemExit:
+            pass
+        help_output = sys.stdout.getvalue()
+    finally:
+        sys.stdout = old_stdout
+
+    assert '--no-eq' in help_output or 'no-eq' in help_output.lower()

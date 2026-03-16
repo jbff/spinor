@@ -17,21 +17,14 @@ def cmd_scan(args):
         print(f"Error: {args.dir} is not a directory.")
         sys.exit(1)
 
-    # Use database if specified
-    db = None
-    if args.db:
-        db = Database(args.db)
-
+    db = Database(args.db)
     provider = get_provider(prefer_essentia=not args.librosa)
     scanner = Scanner(provider=provider, database=db)
 
-    if args.db:
-        print(f"Scanning {args.dir} and storing in {args.db}...")
-        scanner.scan_directory(args.dir, force_reanalyze=args.force)
-        print(f"Database now has {db.count()} tracks.")
-        db.close()
-    else:
-        scanner.scan_directory(args.dir, args.output, num_threads=args.threads)
+    print(f"Scanning {args.dir} and storing in {args.db}...")
+    scanner.scan_directory(args.dir, force_reanalyze=args.force)
+    print(f"Database now has {db.count()} tracks.")
+    db.close()
 
 
 def cmd_spin(args):
@@ -39,27 +32,20 @@ def cmd_spin(args):
     # Determine style
     if args.style:
         style = MixStyle(args.style)
+        print(f"Using requested mix style: {style.value}")
     else:
         # Auto-detect based on track count
         style = MixStyle.auto_detect(args.count)
+        reason = "shorter mix" if style == MixStyle.JOURNEY else "longer mix"
+        print(f"Auto-detected mix style: {style.value} ({reason})")
 
-    # Determine if using database or JSON
-    if args.db:
-        db = Database(args.db)
-        spinner = Spinner.from_database(db, style=style)
-    elif args.metadata:
-        if not os.path.exists(args.metadata):
-            print(f"Error: {args.metadata} does not exist. Run 'scan' first.")
-            sys.exit(1)
-        spinner = Spinner(args.metadata, style=style)
-    else:
-        print("Error: Specify either --db or --metadata")
-        sys.exit(1)
+    db = Database(args.db)
+    spinner = Spinner.from_database(db, style=style)
 
     sequence = spinner.create_sequence(args.start, args.count)
 
     if not sequence:
-        print("Error: Could not create a track sequence. Check your metadata and filters.")
+        print("Error: Could not create a track sequence. Check your database and filters.")
         sys.exit(1)
 
     print(f"Selected {len(sequence)} tracks for the mix:")
@@ -69,24 +55,20 @@ def cmd_spin(args):
     print(f"Generating mix: {args.output}")
     engine = PydubAudioEngine()
 
-    if args.eq:
+    if args.no_eq:
+        print("Using standard linear crossfade...")
+        output_path = engine.mix(sequence, args.output)
+    else:
         print("Using EQ crossfade for smoother transitions...")
         output_path = engine.mix_with_curves(sequence, args.output, use_eq=True)
-    else:
-        output_path = engine.mix(sequence, args.output)
 
     print(f"Mix generated successfully at {output_path}")
 
-    if args.db:
-        db.close()
+    db.close()
 
 
 def cmd_db(args):
     """Handle database commands."""
-    if not args.db:
-        print("Error: --db is required for database commands")
-        sys.exit(1)
-
     db = Database(args.db)
 
     if args.db_command == "stats":
@@ -198,32 +180,30 @@ def _cmd_db_prune(db, args):
 
 def main():
     parser = argparse.ArgumentParser(description="AutoDJ CLI - Professional DJ Mix Generation")
+    parser.add_argument("--db", type=str, default="music.db", help="SQLite database path (default: music.db)")
     subparsers = parser.add_subparsers(dest="command", help="Available commands")
 
     # Scan command
     scan_parser = subparsers.add_parser("scan", help="Scan directory and analyze audio files")
     scan_parser.add_argument("--dir", type=str, required=True, help="Directory to scan")
-    scan_parser.add_argument("--output", type=str, default="metadata.json", help="Output JSON file (ignored if --db used)")
     scan_parser.add_argument("--threads", type=int, default=os.cpu_count(), help="Number of threads")
-    scan_parser.add_argument("--db", type=str, help="SQLite database path for persistent storage")
     scan_parser.add_argument("--force", action="store_true", help="Force re-analysis of all files")
     scan_parser.add_argument("--librosa", action="store_true", help="Use Librosa instead of Essentia")
 
     # Spin command
     spin_parser = subparsers.add_parser("spin", help="Generate a DJ mix")
-    spin_parser.add_argument("--metadata", type=str, default="metadata.json", help="Metadata JSON file (if not using --db)")
-    spin_parser.add_argument("--db", type=str, help="SQLite database path")
     spin_parser.add_argument("--count", type=int, default=5, help="Number of tracks in mix")
     spin_parser.add_argument("--output", type=str, default="mix.mp3", help="Output file path")
     spin_parser.add_argument("--start", type=str, help="Starting track path")
-    spin_parser.add_argument("--eq", action="store_true", help="Use EQ crossfade for transitions")
+    spin_parser.add_argument("--no-eq", action="store_true",
+                            help="Disable EQ crossfade (use standard linear crossfade)")
     spin_parser.add_argument("--style", type=str, choices=["journey", "contextual"],
                             default=None, help="Mix style (auto-detected if not specified)")
+    spin_parser.add_argument("--crossfade-beats", type=int, default=16,
+                            help="Crossfade duration in beats (default: 16)")
 
     # Database command group
     db_parser = subparsers.add_parser("db", help="Database management commands")
-    db_parser.add_argument("--db", type=str, required=True, help="SQLite database path")
-
     db_subparsers = db_parser.add_subparsers(dest="db_command", help="Database commands")
 
     # db stats
