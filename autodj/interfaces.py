@@ -9,7 +9,7 @@ class FeatureProvider(ABC):
 
 class AudioEngine(ABC):
     @abstractmethod
-    def mix(self, tracks: List[TrackMetadata], output_path: str = "mix.mp3") -> str:
+    def mix(self, tracks: List[TrackMetadata], output_path: str = "mix.mp3", crossfade_beats: int = 16) -> str:
         pass
 
     @abstractmethod
@@ -28,6 +28,6 @@ class AudioEngine(ABC):
         pass
 
     @abstractmethod
-    def mix_with_curves(self, tracks: List[TrackMetadata], output_path: str = "mix.mp3", use_eq: bool = True) -> str:
+    def mix_with_curves(self, tracks: List[TrackMetadata], output_path: str = "mix.mp3", use_eq: bool = True, crossfade_beats: int = 16) -> str:
         """Mix tracks with smooth tempo transitions and optional EQ mixing."""
         pass
