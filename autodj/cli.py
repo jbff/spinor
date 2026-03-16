@@ -39,6 +39,11 @@ def cmd_spin(args):
         reason = "shorter mix" if style == MixStyle.JOURNEY else "longer mix"
         print(f"Auto-detected mix style: {style.value} ({reason})")
 
+    # Validate crossfade_beats
+    if args.crossfade_beats <= 0:
+        print(f"Error: crossfade-beats must be positive, got {args.crossfade_beats}")
+        sys.exit(1)
+
     db = Database(args.db)
     spinner = Spinner.from_database(db, style=style)
 
@@ -55,12 +60,15 @@ def cmd_spin(args):
     print(f"Generating mix: {args.output}")
     engine = PydubAudioEngine()
 
+    crossfade_beats = args.crossfade_beats
+
     if args.no_eq:
-        print("Using standard linear crossfade...")
-        output_path = engine.mix(sequence, args.output)
+        print(f"Using standard crossfade ({crossfade_beats} beats at {sequence[0].bpm:.1f} BPM)...")
+        output_path = engine.mix(sequence, args.output, crossfade_beats=crossfade_beats)
     else:
-        print("Using EQ crossfade for smoother transitions...")
-        output_path = engine.mix_with_curves(sequence, args.output, use_eq=True)
+        print(f"Using EQ crossfade ({crossfade_beats} beats at {sequence[0].bpm:.1f} BPM)...")
+        output_path = engine.mix_with_curves(sequence, args.output, use_eq=True,
+                                             crossfade_beats=crossfade_beats)
 
     print(f"Mix generated successfully at {output_path}")
 
