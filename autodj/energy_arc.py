@@ -31,34 +31,3 @@ class EnergyArc:
         else:
             # Wind-down: 0.9 -> 0.4
             return 0.9 - (position - 0.7) * 5 / 3
-
-    @staticmethod
-    def contextual_score(current_energy: float, candidate_energy: float) -> float:
-        """Score energy transition for contextual style.
-
-        Prefers similar energy with slight build (+0.05).
-
-        Args:
-            current_energy: Current track's average energy
-            candidate_energy: Candidate track's average energy
-
-        Returns:
-            Score from 0.0 to 1.0
-        """
-        diff = candidate_energy - current_energy
-
-        # Ideal: slight build (+0.05)
-        if 0 <= diff <= 0.1:
-            return 1.0 - abs(diff - 0.05) * 2
-
-        # Acceptable: similar or slightly lower
-        elif -0.1 <= diff < 0:
-            return 0.8 + diff  # 0.7 to 0.8
-
-        # Energy boost (valid but lower priority)
-        elif diff > 0.1:
-            return max(0.2, 0.6 - (diff - 0.1) * 0.5)
-
-        # Energy drop (avoid)
-        else:
-            return max(0.2, 0.4 + diff)

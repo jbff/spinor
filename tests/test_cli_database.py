@@ -24,7 +24,7 @@ def test_db(tmp_path):
     ]
 
     for track in tracks:
-        db.insert(track, file_mtime=1000.0, file_hash="test")
+        db.insert(track)
 
     yield db
     db.close()
@@ -112,16 +112,16 @@ class TestDbPrune:
     def test_prune_dry_run(self, test_db, capsys, tmp_path):
         """Prune dry run shows what would be removed."""
         # All tracks have non-existent paths
-        args = MagicMock(dry_run=True)
+        args = MagicMock(dry_run=True, force=False)
         _cmd_db_prune(test_db, args)
         captured = capsys.readouterr()
         assert "Would remove" in captured.out
-        assert "Dry run" in captured.out
+        assert "Dry run: would remove 3 tracks" in captured.out
 
     def test_prune_removes_missing(self, test_db, capsys):
         """Prune removes tracks with missing files."""
         # Since paths don't exist, prune should remove them
-        args = MagicMock(dry_run=False)
+        args = MagicMock(dry_run=False, force=True)
         _cmd_db_prune(test_db, args)
         captured = capsys.readouterr()
         assert "Removed 3 tracks" in captured.out

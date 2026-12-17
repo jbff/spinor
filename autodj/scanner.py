@@ -1,201 +1,211 @@
-"""Audio file scanner with analysis and database integration."""
+"""Finds audio files and analyzes those that are new or changed."""
 
-import os
-import json
-import hashlib
 import concurrent.futures
-from dataclasses import asdict
-from typing import List, Optional, Union
+import hashlib
+import os
+import threading
+from typing import List, NamedTuple, Optional
 
-from autodj.models import TrackMetadata
 from autodj.database import Database
+from autodj.interfaces import FeatureProvider
+from autodj.isolation import IsolatedProvider, WorkerError, check_importable
+from autodj.models import TrackMetadata
+from autodj.providers import get_provider
+
+# A worker needs 500 MB or more, so do not start one per CPU
+DEFAULT_WORKERS = min(8, os.cpu_count() or 1)
+
+
+def printable(path: str) -> str:
+    """A path that can be printed even if its bytes are not valid UTF-8."""
+    return path.encode('utf-8', 'backslashreplace').decode('utf-8')
+
+
+class AudioFile(NamedTuple):
+    """A file as it was when the scan looked at it."""
+    path: str
+    mtime: float
+    size: int
 
 
 class Scanner:
-    """
-    Scanner for finding and analyzing audio files.
-
-    Supports:
-    - Recursive directory scanning
-    - SQLite database for incremental scanning
-    - Parallel analysis with thread pool
-    - Both Essentia (preferred) and Librosa providers
-    """
+    """Analyzes the audio files of a folder in parallel and stores the results."""
 
     AUDIO_EXTENSIONS = ('.mp3', '.wav', '.flac', '.ogg', '.m4a', '.aiff')
 
-    def __init__(self, provider=None, database: Optional[Database] = None):
+    def __init__(self, provider: Optional[FeatureProvider] = None, database: Optional[Database] = None,
+                 timeout: float = 300.0):
         """
-        Initialize scanner.
-
         Args:
-            provider: FeatureProvider instance (default: auto-detect best available)
-            database: Optional Database instance for persistent storage
+            provider: FeatureProvider instance (default: the best one installed)
+            database: Where to store results and look up unchanged files
+            timeout: Seconds one file may take in an isolated provider
         """
         self.database = database
-        self.provider = provider or self._get_default_provider()
-
-    def _get_default_provider(self):
-        """Get the best available feature provider."""
-        try:
-            from autodj.providers.essentia_provider import EssentiaFeatureProvider
-            if EssentiaFeatureProvider.is_available():
-                return EssentiaFeatureProvider()
-        except ImportError:
-            pass
-
-        from autodj.providers.librosa_provider import LibrosaFeatureProvider
-        return LibrosaFeatureProvider()
+        self.timeout = timeout
+        self.provider = provider or get_provider()
 
     def find_audio_files(self, directory: str) -> List[str]:
-        """
-        Recursively find audio files in a directory.
+        """Find audio files in a folder, its subfolders and linked folders, sorted by path."""
+        def report(error: OSError):
+            print(f"Skipping unreadable folder {printable(str(error.filename))}: {error.strerror}")
 
-        Args:
-            directory: Root directory to scan
-
-        Returns:
-            Sorted list of audio file paths
-        """
-        audio_files = []
-        for root, _, files in os.walk(directory):
-            for file in files:
-                if file.lower().endswith(self.AUDIO_EXTENSIONS):
-                    audio_files.append(os.path.join(root, file))
-        return sorted(audio_files)
+        found = set()
+        visited = set()
+        for folder, subfolders, names in os.walk(os.path.realpath(directory), onerror=report, followlinks=True):
+            # A link may lead to a folder that is also reached directly, or back up
+            real = os.path.realpath(folder)
+            if real in visited:
+                subfolders.clear()
+                continue
+            visited.add(real)
+            for name in names:
+                # macOS stores attributes of "x.mp3" in "._x.mp3" on foreign drives
+                if name.lower().endswith(self.AUDIO_EXTENSIONS) and not name.startswith('._'):
+                    found.add(os.path.join(real, name))
+        return sorted(found)
 
     def _get_file_hash(self, path: str) -> str:
-        """
-        Compute a quick hash for change detection.
-
-        Uses first and last 8KB of file for speed.
-        """
+        """Hash the first and last 8 KB, which is quick and catches changed tags and audio."""
         hasher = hashlib.md5()
-        file_size = os.path.getsize(path)
-
         with open(path, 'rb') as f:
-            # Hash first 8KB
             hasher.update(f.read(8192))
-            # Hash last 8KB for files > 16KB
-            if file_size > 16384:
-                f.seek(-8192, 2)
+            if os.path.getsize(path) > 16384:
+                f.seek(-8192, os.SEEK_END)
                 hasher.update(f.read(8192))
-
         return hasher.hexdigest()
 
-    def _get_file_mtime(self, path: str) -> float:
-        """Get file modification time."""
-        return os.path.getmtime(path)
-
-    def scan_directory(
-        self,
-        directory: str,
-        output_file: Optional[str] = None,
-        num_threads: Optional[int] = None,
-        force_reanalyze: bool = False
-    ) -> List[TrackMetadata]:
+    def scan_directory(self, directory: str, *, num_threads: Optional[int] = None,
+                       force_reanalyze: bool = False) -> List[TrackMetadata]:
         """
-        Scan directory and analyze audio files.
+        Analyze the audio files of a folder.
+
+        Files that cannot be read or analyzed are reported and skipped.
 
         Args:
-            directory: Root directory to scan
-            output_file: Optional JSON output file (for backward compatibility)
-            num_threads: Number of parallel threads (default: CPU count)
-            force_reanalyze: Re-analyze all files even if unchanged
+            directory: Folder to scan
+            num_threads: Number of parallel workers (default: up to 8)
+            force_reanalyze: Analyze all files, even unchanged ones
 
         Returns:
-            List of TrackMetadata for analyzed files
-        """
-        audio_paths = self.find_audio_files(directory)
-        results = []
-        total = len(audio_paths)
-
-        if not audio_paths:
-            print(f"No audio files found in {directory}")
-            return results
-
-        # Filter files that need analysis
-        files_to_analyze = []
-        if self.database and not force_reanalyze:
-            for path in audio_paths:
-                mtime = self._get_file_mtime(path)
-                file_hash = self._get_file_hash(path)
-                if self.database.needs_analysis(path, mtime, file_hash):
-                    files_to_analyze.append((path, mtime, file_hash))
-                else:
-                    # File already analyzed and unchanged
-                    existing = self.database.get_by_path(path)
-                    if existing:
-                        print(f"[skip] {path} (unchanged)")
-            print(f"Found {total} files, {len(files_to_analyze)} need analysis")
-        else:
-            files_to_analyze = [
-                (path, self._get_file_mtime(path), self._get_file_hash(path))
-                for path in audio_paths
-            ]
-            print(f"Found {total} files. Starting analysis with {num_threads or os.cpu_count()} threads...")
-
-        if not files_to_analyze:
-            print("All files up to date.")
-            if output_file:
-                # Still write output file if requested
-                all_data = self.database.get_all() if self.database else []
-                with open(output_file, 'w', encoding='utf-8') as f:
-                    json.dump(all_data, f, indent=4)
-                print(f"Saved metadata for {len(all_data)} files to {output_file}")
-            return results
-
-        # Build mapping from path to (mtime, file_hash)
-        path_to_meta = {path: (mtime, file_hash) for path, mtime, file_hash in files_to_analyze}
-
-        # Analyze files in parallel
-        with concurrent.futures.ThreadPoolExecutor(max_workers=num_threads) as executor:
-            future_to_path = {
-                executor.submit(self._analyze_file, path, mtime, file_hash): path
-                for path, mtime, file_hash in files_to_analyze
-            }
-
-            for i, future in enumerate(concurrent.futures.as_completed(future_to_path), 1):
-                path = future_to_path[future]
-                try:
-                    metadata = future.result()
-                    results.append(metadata)
-
-                    # Store in database if available
-                    if self.database:
-                        mtime, file_hash = path_to_meta[path]
-                        self.database.insert(metadata, file_mtime=mtime, file_hash=file_hash)
-
-                    print(f"[{i}/{len(files_to_analyze)}] Analyzed: {os.path.basename(path)}")
-                except Exception as e:
-                    print(f"Error analyzing {path}: {e}")
-
-        # Write JSON output if requested (backward compatibility)
-        if output_file:
-            all_data = self.database.get_all() if self.database else [asdict(m) for m in results]
-            with open(output_file, 'w', encoding='utf-8') as f:
-                json.dump(all_data, f, indent=4)
-            print(f"Saved metadata for {len(all_data)} files to {output_file}")
-
-        return results
-
-    def _analyze_file(self, path: str, mtime: float, file_hash: str) -> TrackMetadata:
-        """Analyze a single file and attach file tracking info."""
-        metadata = self.provider.analyze(path)
-        metadata.file_mtime = mtime
-        metadata.file_hash = file_hash
-        return metadata
-
-    def get_all_tracks(self) -> List[dict]:
-        """
-        Get all tracks from database.
-
-        Returns:
-            List of track dictionaries
+            The tracks analyzed in this scan
 
         Raises:
-            RuntimeError: If no database is configured
+            sqlite3.Error: If a result cannot be stored
         """
-        if not self.database:
-            raise RuntimeError("No database configured. Initialize Scanner with database=Database(...)")
-        return self.database.get_all()
+        if self.provider.isolated:
+            check_importable()
+        workers = num_threads or DEFAULT_WORKERS
+        print("Looking for new and changed files...")
+        paths = self.find_audio_files(directory)
+        if not paths:
+            print(f"No audio files found in {directory}")
+            return []
+
+        files, failed_before = self._select_files(paths, force_reanalyze)
+        note = f" ({failed_before} failed earlier; --force tries them again)" if failed_before else ""
+        print(f"Found {len(paths)} files, {len(files)} need analysis{note}")
+        if not files:
+            return []
+        print(f"Starting analysis with {workers} workers...")
+        return self._analyze_files(files, workers)
+
+    def _analyze_files(self, files: List[AudioFile], workers: int) -> List[TrackMetadata]:
+        results = []
+        failed = []
+
+        def handle(future):
+            """Store and report one finished file."""
+            file = futures.pop(future)
+            progress = f"[{len(results) + len(failed) + 1}/{len(files)}]"
+            try:
+                track = future.result()
+            except Exception as e:
+                failed.append(file.path)
+                print(f"{progress} Error analyzing {printable(file.path)}: {e}")
+                if self.database and not isinstance(e, WorkerError):
+                    self.database.record_failure(*file, self.provider.analyzer, str(e))
+                return
+            if self.database:
+                self.database.insert(track)
+            results.append(track)
+            print(f"{progress} Analyzed: {printable(os.path.basename(file.path))}")
+
+        local = threading.local()
+        isolated = []
+        executor = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
+        futures = {executor.submit(self._analyze_file, file, local, isolated): file for file in files}
+        try:
+            for future in concurrent.futures.as_completed(list(futures)):
+                handle(future)
+        except KeyboardInterrupt:
+            print("\nInterrupted. Finishing the files in progress; press Ctrl-C again to stop them...")
+            self._finish_running(executor, futures, handle)
+            raise
+        finally:
+            # Stop the workers first, or the threads would wait for their current files
+            executor.shutdown(wait=False, cancel_futures=True)
+            for provider in isolated:
+                provider.stop()
+            executor.shutdown(wait=True)
+            for provider in isolated:
+                provider.close()
+            print(f"{len(results)} analyzed, {len(failed)} failed")
+        return results
+
+    @staticmethod
+    def _finish_running(executor, futures, handle):
+        """Drop queued files and handle those in progress."""
+        executor.shutdown(wait=True, cancel_futures=True)
+        for future in list(futures):
+            if not future.cancelled():
+                handle(future)
+
+    def _select_files(self, paths: List[str], force_reanalyze: bool):
+        """Get the files that need analysis, and how many are left out because they failed before."""
+        selected = []
+        failed_before = 0
+        for path in paths:
+            try:
+                path.encode('utf-8')  # The database cannot store other names
+                info = os.stat(path)
+                file = AudioFile(path, info.st_mtime, info.st_size)
+                if not os.access(path, os.R_OK):
+                    raise PermissionError
+                if self.database and not force_reanalyze:
+                    if self._is_up_to_date(file):
+                        continue
+                    failure = self.database.find_failure(*file)
+                    if failure and self.provider.accepts(failure[0]):
+                        failed_before += 1
+                        continue
+            except (OSError, UnicodeError) as e:
+                print(f"Skipping unreadable file {printable(path)}: {type(e).__name__}")
+                continue
+            selected.append(file)
+        return selected, failed_before
+
+    def _is_up_to_date(self, file: AudioFile) -> bool:
+        """Whether the database holds a current analysis of this very file."""
+        analyzer = self.database.find_unchanged(*file)
+        if analyzer is None:
+            analyzer = self.database.find_unchanged(*file, self._get_file_hash(file.path))
+        return self.provider.accepts(analyzer)
+
+    def _analyze_file(self, file: AudioFile, local: threading.local,
+                      isolated: List[IsolatedProvider]) -> TrackMetadata:
+        """Analyze a single file and attach file tracking info.
+
+        Each thread keeps its own process in local; isolated collects them all.
+        """
+        provider = self.provider
+        if provider.isolated:
+            if not hasattr(local, 'provider'):
+                local.provider = IsolatedProvider(type(provider), self.timeout)
+                isolated.append(local.provider)
+            provider = local.provider
+        file_hash = self._get_file_hash(file.path)
+        track = provider.analyze(file.path)
+        track.analyzer = self.provider.analyzer
+        track.file_mtime, track.file_size, track.file_hash = file.mtime, file.size, file_hash
+        return track

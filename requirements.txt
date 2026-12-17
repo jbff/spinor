@@ -1,9 +1,6 @@
-librosa
-pydub
-numpy
-scipy
-soundfile
-
-# Optional: Essentia for professional-grade audio analysis
-# Install with: pip install essentia
-# essentia  # Uncomment if you have Essentia installed
+librosa>=0.11.0,<1
+numpy>=2.4.3
+scipy>=1.17.1
+# Recommended: better keys, tempo confidence and danceability
+essentia==2.1b6.dev1389; python_version < '3.14'
+essentia>=2.1b6.dev1438; python_version >= '3.14'

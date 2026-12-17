@@ -1,192 +1,196 @@
 """AutoDJ CLI - Command line interface for DJ mix generation."""
 
 import argparse
-import sys
 import os
-from autodj.scanner import Scanner
-from autodj.spinner import Spinner
-from autodj.engines.pydub_engine import PydubAudioEngine
+import random
+import sqlite3
+import sys
+import unicodedata
+
+from autodj import audio
 from autodj.database import Database
-from autodj.providers import get_provider
+from autodj.engines.mix_engine import MixEngine
+from autodj.harmonic import canonical_key
+from autodj.interfaces import ANALYSIS_VERSION
 from autodj.models import MixStyle
+from autodj.providers import get_provider
+from autodj.scanner import DEFAULT_WORKERS, Scanner
+from autodj.spinner import Spinner
+
+
+def positive_int(text: str) -> int:
+    """Argument type for whole numbers from 1."""
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, got {value}")
+    return value
+
+
+def musical_key(text: str) -> str:
+    """Argument type for key names and Camelot codes."""
+    key = canonical_key(text)
+    if not key:
+        raise argparse.ArgumentTypeError(f"unknown key {text!r}; use a name like Am or a Camelot code like 8A")
+    return key
+
+
+def track_key(row: dict) -> str:
+    """Key of a database row, including its mode."""
+    return canonical_key(row.get('key'), row.get('key_mode')) or '?'
+
+
+def print_rows(rows: list, limit: int):
+    """Print database rows as a numbered list."""
+    for i, row in enumerate(rows[:limit], 1):
+        print(f"{i}. {os.path.basename(row['path'])} ({row['bpm']:.1f} BPM, {track_key(row)})")
+    if len(rows) > limit:
+        print(f"... and {len(rows) - limit} more")
+
+
+def fail(message: str):
+    """Print an error and end the program."""
+    print(f"Error: {message}")
+    sys.exit(1)
 
 
 def cmd_scan(args):
     """Handle the scan command."""
     if not os.path.isdir(args.dir):
-        print(f"Error: {args.dir} is not a directory.")
-        sys.exit(1)
+        fail(f"{args.dir} is not a directory.")
 
-    db = Database(args.db)
     provider = get_provider(prefer_essentia=not args.librosa)
-    scanner = Scanner(provider=provider, database=db)
-
-    print(f"Scanning {args.dir} and storing in {args.db}...")
-    scanner.scan_directory(args.dir, force_reanalyze=args.force)
+    db = Database(args.db)
+    print(f"Scanning {args.dir} with {provider.analyzer.split('-')[0]}, storing in {args.db}...")
+    Scanner(provider=provider, database=db).scan_directory(
+        args.dir, num_threads=args.threads, force_reanalyze=args.force)
     print(f"Database now has {db.count()} tracks.")
     db.close()
 
 
+def check_output(path: str, library: list):
+    """Refuse an output path that would only fail, or do damage, after rendering."""
+    audio.export_options(path)
+    folder = os.path.dirname(os.path.abspath(path))
+    if not os.path.isdir(folder):
+        fail(f"the folder {folder} does not exist.")
+    if os.path.realpath(path) in {os.path.realpath(t.path) for t in library}:
+        fail(f"{path} is a track of the library and would be overwritten.")
+
+
 def cmd_spin(args):
     """Handle the spin command."""
-    # Determine style
     if args.style:
         style = MixStyle(args.style)
         print(f"Using requested mix style: {style.value}")
     else:
-        # Auto-detect based on track count
         style = MixStyle.auto_detect(args.count)
         reason = "shorter mix" if style == MixStyle.JOURNEY else "longer mix"
         print(f"Auto-detected mix style: {style.value} ({reason})")
 
-    # Validate crossfade_beats
-    if args.crossfade_beats <= 0:
-        print(f"Error: crossfade-beats must be positive, got {args.crossfade_beats}")
-        sys.exit(1)
-
-    db = Database(args.db)
-    spinner = Spinner.from_database(db, style=style)
-
-    sequence = spinner.create_sequence(args.start, args.count)
-
-    if not sequence:
-        print("Error: Could not create a track sequence. Check your database and filters.")
-        sys.exit(1)
-
-    print(f"Selected {len(sequence)} tracks for the mix:")
-    for i, track in enumerate(sequence):
-        print(f"{i+1}. {track.path} ({track.bpm:.1f} BPM, {track.key})")
-
-    print(f"Generating mix: {args.output}")
-    engine = PydubAudioEngine()
-
-    crossfade_beats = args.crossfade_beats
-
-    if args.no_eq:
-        print(f"Using standard crossfade ({crossfade_beats} beats at {sequence[0].bpm:.1f} BPM)...")
-        output_path = engine.mix(sequence, args.output, crossfade_beats=crossfade_beats)
-    else:
-        print(f"Using EQ crossfade ({crossfade_beats} beats at {sequence[0].bpm:.1f} BPM)...")
-        output_path = engine.mix_with_curves(sequence, args.output, use_eq=True,
-                                             crossfade_beats=crossfade_beats)
-
-    print(f"Mix generated successfully at {output_path}")
-
+    seed = random.randrange(100000) if args.seed is None else args.seed
+    db = Database(args.db, create=False)
+    spinner = Spinner.from_database(db, style=style, skip_missing=True, max_minutes=args.max_minutes,
+                                    rng=random.Random(seed))
+    check_output(args.output, db.load_tracks())
     db.close()
+
+    if args.start and not spinner.find_track(args.start):
+        fail(f"start track {args.start} is not in the database, has no BPM, is too long or is missing.")
+
+    sequence = spinner.create_sequence(args.start, args.count, verbose=args.verbose)
+    if not sequence:
+        fail("the database has no usable tracks. Scan a music folder first.")
+    if len(sequence) < args.count:
+        print(f"The library has only {len(sequence)} usable tracks, so the mix is shorter than requested.")
+    outdated = sum(not (t.analyzer or '').endswith(f"-{ANALYSIS_VERSION}") for t in sequence)
+    if outdated:
+        print(f"Note: {outdated} of these tracks were analyzed by an older version, so their beats "
+              f"cannot be aligned. Scan the library again.")
+
+    print(f"Selected {len(sequence)} tracks for the mix (repeat this choice with --seed {seed}):")
+    for i, track in enumerate(sequence, 1):
+        print(f"{i}. {track.path} ({track.bpm:.1f} BPM, {canonical_key(track.key, track.key_mode)})")
+
+    print(f"Generating mix with {'plain' if args.no_eq else 'EQ'} crossfades of {args.crossfade_beats} beats...")
+    output_path = MixEngine().mix(sequence, args.output, use_eq=not args.no_eq,
+                                  crossfade_beats=args.crossfade_beats)
+    print(f"Mix generated successfully at {output_path}")
 
 
 def cmd_db(args):
     """Handle database commands."""
-    db = Database(args.db)
-
-    if args.db_command == "stats":
-        _cmd_db_stats(db)
-    elif args.db_command == "list":
-        _cmd_db_list(db, args)
-    elif args.db_command == "search":
-        _cmd_db_search(db, args)
-    elif args.db_command == "prune":
-        _cmd_db_prune(db, args)
-    else:
-        print(f"Unknown database command: {args.db_command}")
-        sys.exit(1)
-
+    db = Database(args.db, create=False)
+    {"stats": lambda: _cmd_db_stats(db),
+     "list": lambda: _cmd_db_list(db, args),
+     "search": lambda: _cmd_db_search(db, args),
+     "prune": lambda: _cmd_db_prune(db, args)}[args.db_command]()
     db.close()
 
 
 def _cmd_db_stats(db):
     """Show database statistics."""
-    count = db.count()
-    bpm_range = db.get_bpm_range()
-    key_dist = db.get_key_distribution()
-
-    print(f"Database Statistics")
-    print(f"===================")
-    print(f"Total tracks: {count}")
+    print("Database Statistics")
+    print("===================")
+    print(f"Total tracks: {db.count()}")
     print()
 
-    if bpm_range[0] and bpm_range[1]:
-        print(f"BPM Range: {bpm_range[0]:.1f} - {bpm_range[1]:.1f}")
+    low, high = db.get_bpm_range()
+    if low is not None:
+        print(f"BPM Range: {low:.1f} - {high:.1f}")
         print()
 
-    if key_dist:
+    distribution = db.get_key_distribution()
+    if distribution:
         print("Key Distribution:")
-        for key, cnt in sorted(key_dist.items(), key=lambda x: -x[1]):
-            print(f"  {key}: {cnt}")
+        for key, count in distribution.items():
+            print(f"  {key or '?'}: {count}")
 
 
 def _cmd_db_list(db, args):
     """List tracks in database."""
-    tracks = db.get_all()
-
-    if args.key:
-        tracks = [t for t in tracks if t.get('key') == args.key]
-
-    if args.bpm_min:
-        tracks = [t for t in tracks if t.get('bpm', 0) >= args.bpm_min]
-
-    if args.bpm_max:
-        tracks = [t for t in tracks if t.get('bpm', 0) <= args.bpm_max]
-
+    tracks = [
+        t for t in db.get_all()
+        if (args.key is None or track_key(t) == args.key)
+        and (args.bpm_min is None or t['bpm'] >= args.bpm_min)
+        and (args.bpm_max is None or t['bpm'] <= args.bpm_max)
+    ]
     print(f"Found {len(tracks)} tracks:")
-    for i, track in enumerate(tracks[:args.limit], 1):
-        bpm = track.get('bpm', 0)
-        key = track.get('key', '?')
-        path = track.get('path', '?')
-        filename = os.path.basename(path)
-        print(f"{i}. {filename} ({bpm:.1f} BPM, {key})")
-
-    if len(tracks) > args.limit:
-        print(f"... and {len(tracks) - args.limit} more")
+    print_rows(tracks, args.limit)
 
 
 def _cmd_db_search(db, args):
-    """Search tracks in database."""
-    if not args.query:
-        print("Error: --query is required for search")
-        sys.exit(1)
+    """Search tracks by file name or key."""
+    def plain(text):
+        # macOS stores accented letters as two characters
+        return unicodedata.normalize('NFC', text).casefold()
 
-    tracks = db.get_all()
-    query = args.query.lower()
-
-    matches = []
-    for track in tracks:
-        path = track.get('path', '').lower()
-        key = track.get('key', '').lower()
-        if query in path or query in key:
-            matches.append(track)
-
+    query, key = plain(args.query), canonical_key(args.query)
+    matches = [t for t in db.get_all()
+               if query in plain(os.path.basename(t['path'])) or (key and track_key(t) == key)]
     print(f"Found {len(matches)} matching tracks:")
-    for i, track in enumerate(matches[:args.limit], 1):
-        bpm = track.get('bpm', 0)
-        key = track.get('key', '?')
-        path = track.get('path', '?')
-        filename = os.path.basename(path)
-        print(f"{i}. {filename} ({bpm:.1f} BPM, {key})")
+    print_rows(matches, args.limit)
 
 
 def _cmd_db_prune(db, args):
     """Remove tracks with missing files."""
     tracks = db.get_all()
-    removed = 0
-
-    for track in tracks:
-        path = track.get('path')
-        if path and not os.path.exists(path):
-            if not args.dry_run:
-                db.delete(track['id'])
-                removed += 1
-                print(f"Removed: {path}")
-            else:
-                print(f"Would remove: {path}")
-
+    missing = [t for t in tracks if not os.path.exists(t['path'])]
     if args.dry_run:
-        print(f"Dry run: would remove {removed} tracks")
-    else:
-        print(f"Removed {removed} tracks with missing files")
+        for track in missing:
+            print(f"Would remove: {track['path']}")
+        print(f"Dry run: would remove {len(missing)} tracks")
+        return
+    if len(missing) > len(tracks) / 2 and not args.force:
+        fail(f"{len(missing)} of {len(tracks)} files are missing. Is a drive not mounted? "
+             f"Use --force to remove their tracks anyway.")
+    for track in missing:
+        db.delete(track['id'])
+        print(f"Removed: {track['path']}")
+    print(f"Removed {len(missing)} tracks with missing files")
 
 
-def main():
+def build_parser() -> argparse.ArgumentParser:
+    """Build the command line parser."""
     parser = argparse.ArgumentParser(description="AutoDJ CLI - Professional DJ Mix Generation")
     parser.add_argument("--db", type=str, default="music.db", help="SQLite database path (default: music.db)")
     subparsers = parser.add_subparsers(dest="command", help="Available commands")
@@ -194,55 +198,74 @@ def main():
     # Scan command
     scan_parser = subparsers.add_parser("scan", help="Scan directory and analyze audio files")
     scan_parser.add_argument("--dir", type=str, required=True, help="Directory to scan")
-    scan_parser.add_argument("--threads", type=int, default=os.cpu_count(), help="Number of threads")
-    scan_parser.add_argument("--force", action="store_true", help="Force re-analysis of all files")
-    scan_parser.add_argument("--librosa", action="store_true", help="Use Librosa instead of Essentia")
+    scan_parser.add_argument("--threads", type=positive_int, default=DEFAULT_WORKERS,
+                             help=f"Number of parallel workers (default: {DEFAULT_WORKERS})")
+    scan_parser.add_argument("--force", action="store_true", help="Analyze all files again, also those that failed")
+    scan_parser.add_argument("--librosa", action="store_true", help="Use Librosa instead of Essentia; keeps existing Essentia results unless --force is given")
 
     # Spin command
     spin_parser = subparsers.add_parser("spin", help="Generate a DJ mix")
-    spin_parser.add_argument("--count", type=int, default=5, help="Number of tracks in mix")
-    spin_parser.add_argument("--output", type=str, default="mix.mp3", help="Output file path")
+    spin_parser.add_argument("--count", type=positive_int, default=5, help="Number of tracks in mix")
+    spin_parser.add_argument("--output", type=str, default="mix.mp3", help="Output file; mp3, wav, flac, ogg, aiff or m4a")
     spin_parser.add_argument("--start", type=str, help="Starting track path")
     spin_parser.add_argument("--no-eq", action="store_true",
-                            help="Disable EQ crossfade (use standard linear crossfade)")
+                            help="Fade the bass like everything else instead of swapping it")
     spin_parser.add_argument("--style", type=str, choices=["journey", "contextual"],
                             default=None, help="Mix style (auto-detected if not specified)")
-    spin_parser.add_argument("--crossfade-beats", type=int, default=16,
+    spin_parser.add_argument("--crossfade-beats", type=positive_int, default=16,
                             help="Crossfade duration in beats (default: 16)")
+    spin_parser.add_argument("--max-minutes", type=positive_int, default=15,
+                            help="Leave out longer files, such as recorded sets (default: 15)")
+    spin_parser.add_argument("--seed", type=int, help="Number that repeats an earlier choice of tracks")
+    spin_parser.add_argument("--verbose", action="store_true",
+                            help="Show why each track was selected")
 
     # Database command group
     db_parser = subparsers.add_parser("db", help="Database management commands")
-    db_subparsers = db_parser.add_subparsers(dest="db_command", help="Database commands")
+    db_subparsers = db_parser.add_subparsers(dest="db_command", required=True, help="Database commands")
 
     # db stats
-    db_stats = db_subparsers.add_parser("stats", help="Show database statistics")
+    db_subparsers.add_parser("stats", help="Show database statistics")
 
     # db list
     db_list = db_subparsers.add_parser("list", help="List tracks in database")
-    db_list.add_argument("--key", type=str, help="Filter by key (e.g., 'Am', 'C')")
+    db_list.add_argument("--key", type=musical_key, help="Filter by key (e.g., 'Am', 'C' or Camelot '8A')")
     db_list.add_argument("--bpm-min", type=float, help="Minimum BPM")
     db_list.add_argument("--bpm-max", type=float, help="Maximum BPM")
-    db_list.add_argument("--limit", type=int, default=20, help="Maximum tracks to show")
+    db_list.add_argument("--limit", type=positive_int, default=20, help="Maximum tracks to show")
 
     # db search
-    db_search = db_subparsers.add_parser("search", help="Search tracks by name")
+    db_search = db_subparsers.add_parser("search", help="Search tracks by file name or key")
     db_search.add_argument("--query", type=str, required=True, help="Search query")
-    db_search.add_argument("--limit", type=int, default=20, help="Maximum results")
+    db_search.add_argument("--limit", type=positive_int, default=20, help="Maximum results")
 
     # db prune
     db_prune = db_subparsers.add_parser("prune", help="Remove tracks with missing files")
     db_prune.add_argument("--dry-run", action="store_true", help="Show what would be removed")
+    db_prune.add_argument("--force", action="store_true", help="Remove tracks even if most files are missing")
 
+    return parser
+
+
+def main():
+    # File names may hold characters the terminal's encoding lacks
+    if hasattr(sys.stdout, 'reconfigure'):
+        sys.stdout.reconfigure(errors='backslashreplace')
+
+    parser = build_parser()
     args = parser.parse_args()
 
-    if args.command == "scan":
-        cmd_scan(args)
-    elif args.command == "spin":
-        cmd_spin(args)
-    elif args.command == "db":
-        cmd_db(args)
-    else:
+    commands = {"scan": cmd_scan, "spin": cmd_spin, "db": cmd_db}
+    if args.command not in commands:
         parser.print_help()
+        return
+    try:
+        commands[args.command](args)
+    except (audio.AudioError, FileNotFoundError, sqlite3.Error) as e:
+        fail(str(e))
+    except KeyboardInterrupt:
+        print("Interrupted.")
+        sys.exit(130)
 
 
 if __name__ == "__main__":

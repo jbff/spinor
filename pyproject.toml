@@ -1,13 +1,30 @@
 [project]
 name = "spinor"
 version = "0.1.0"
-description = "Add your description here"
+description = "Autonomous DJ: analyzes a music library, picks tracks and renders beat-matched mixes"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
-    "essentia-tensorflow>=2.1b6.dev1389",
-    "librosa>=0.11.0",
+    # Each build of Essentia supports only some Python versions
+    "essentia==2.1b6.dev1389; python_version < '3.14'",
+    "essentia>=2.1b6.dev1438; python_version >= '3.14'",
+    "librosa>=0.11.0,<1",
     "numpy>=2.4.3",
-    "pydub>=0.25.1",
     "scipy>=1.17.1",
 ]
+
+[project.scripts]
+autodj = "autodj.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=9", "soundfile>=0.13"]
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["autodj", "autodj.engines", "autodj.providers"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

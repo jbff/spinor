@@ -1,210 +1,172 @@
-# autodj/database.py
 """SQLite database for persistent track metadata storage."""
 
-import sqlite3
-import os
 import json
-from typing import Optional, List
-from dataclasses import asdict
+import os
+import sqlite3
+from collections import Counter
+from dataclasses import fields
+from typing import List, Optional, Tuple
 
-from autodj.models import TrackMetadata
+from autodj.harmonic import canonical_key
+from autodj.models import TrackMetadata, normalize_bpm_confidence
+
+# Columns whose name differs from the TrackMetadata field
+COLUMN_NAMES = {'drops': 'drop_times', 'breakdowns': 'breakdown_times'}
+COLUMNS = {f.name: COLUMN_NAMES.get(f.name, f.name) for f in fields(TrackMetadata)}
+JSON_FIELDS = ('energy_profile', 'cue_points', 'drops', 'breakdowns')
 
 
 class Database:
-    """
-    SQLite database for storing track metadata.
-
-    Supports:
-    - Incremental scanning (only analyze new/modified files)
-    - Querying by BPM, key, etc.
-    - Persistent storage across sessions
-    """
+    """Stores the analysis of each file, and which files could not be analyzed."""
 
     SCHEMA = """
     CREATE TABLE IF NOT EXISTS tracks (
         id INTEGER PRIMARY KEY,
         path TEXT UNIQUE NOT NULL,
         filename TEXT NOT NULL,
-
-        -- Musical features
         bpm REAL NOT NULL,
         bpm_confidence REAL,
         key TEXT NOT NULL,
         key_confidence REAL,
         key_mode TEXT,
-
-        -- Energy & Structure
         energy_profile TEXT,
         danceability REAL,
-
-        -- Mix points
         drop_times TEXT,
         breakdown_times TEXT,
         intro_end REAL,
         outro_start REAL,
         cue_points TEXT,
-
-        -- File tracking
         file_mtime REAL,
         file_hash TEXT,
         analyzed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
-
-    CREATE INDEX IF NOT EXISTS idx_bpm ON tracks(bpm);
-    CREATE INDEX IF NOT EXISTS idx_key ON tracks(key);
-    CREATE INDEX IF NOT EXISTS idx_path ON tracks(path);
+    CREATE TABLE IF NOT EXISTS failures (
+        path TEXT PRIMARY KEY,
+        file_mtime REAL NOT NULL,
+        file_size INTEGER NOT NULL,
+        analyzer TEXT NOT NULL,
+        error TEXT NOT NULL
+    );
     """
 
-    def __init__(self, db_path: str):
+    # Added after the first version of the schema
+    NEW_COLUMNS = {
+        'duration': 'REAL', 'music_start': 'REAL', 'music_end': 'REAL', 'beat_offset': 'REAL',
+        'loudness': 'REAL', 'energy': 'REAL', 'analyzer': 'TEXT', 'file_size': 'INTEGER',
+    }
+
+    def __init__(self, db_path: str, create: bool = True):
         """
-        Initialize database connection.
+        Open a database.
 
         Args:
             db_path: Path to SQLite database file
+            create: Create a missing database instead of raising FileNotFoundError
         """
         self.db_path = db_path
-        # Create parent directory if needed
-        parent_dir = os.path.dirname(db_path)
-        if parent_dir:
-            os.makedirs(parent_dir, exist_ok=True)
+        if not os.path.exists(db_path):
+            if not create:
+                raise FileNotFoundError(f"there is no database {db_path}")
+            os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
         self.conn = sqlite3.connect(db_path)
         self.conn.row_factory = sqlite3.Row
         self._init_schema()
 
     def _init_schema(self):
-        """Create database schema."""
+        """Create or upgrade the database schema."""
+        version = self.conn.execute("PRAGMA user_version").fetchone()[0]
+        if version >= 2:
+            return
         self.conn.executescript(self.SCHEMA)
-        self.conn.commit()
+        with self.conn:
+            if version < 1:
+                # Version 0 stored Essentia's raw 0..5.32 BPM confidence
+                rows = self.conn.execute(
+                    "SELECT id, bpm_confidence FROM tracks WHERE bpm_confidence IS NOT NULL").fetchall()
+                self.conn.executemany(
+                    "UPDATE tracks SET bpm_confidence = ? WHERE id = ?",
+                    [(normalize_bpm_confidence(row[1]), row[0]) for row in rows])
+            existing = {row['name'] for row in self.conn.execute("PRAGMA table_info(tracks)")}
+            for name, kind in self.NEW_COLUMNS.items():
+                if name not in existing:
+                    self.conn.execute(f"ALTER TABLE tracks ADD COLUMN {name} {kind}")
+            for index in ('idx_bpm', 'idx_key', 'idx_path'):   # No query used them
+                self.conn.execute(f"DROP INDEX IF EXISTS {index}")
+            self.conn.execute("PRAGMA user_version = 2")
 
     def close(self):
         """Close database connection."""
         self.conn.close()
 
-    def insert(self, track: TrackMetadata, file_mtime: float = None, file_hash: str = None):
-        """
-        Insert or update a track. Uses path as unique key.
-
-        Args:
-            track: TrackMetadata to insert
-            file_mtime: File modification time (for incremental scanning)
-            file_hash: File hash (for change detection)
-        """
-        cursor = self.conn.cursor()
-
-        # Convert lists to JSON strings
-        energy_json = json.dumps(track.energy_profile) if track.energy_profile else "[]"
-        cue_json = json.dumps(track.cue_points) if track.cue_points else "[]"
-        drops_json = json.dumps(track.drops) if track.drops else "[]"
-        breakdowns_json = json.dumps(track.breakdowns) if track.breakdowns else "[]"
-
-        cursor.execute("""
-            INSERT INTO tracks (path, filename, bpm, bpm_confidence, key, key_confidence,
-                               key_mode, energy_profile, danceability, drop_times,
-                               breakdown_times, intro_end, outro_start, cue_points,
-                               file_mtime, file_hash)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(path) DO UPDATE SET
-                bpm = excluded.bpm,
-                bpm_confidence = excluded.bpm_confidence,
-                key = excluded.key,
-                key_confidence = excluded.key_confidence,
-                key_mode = excluded.key_mode,
-                energy_profile = excluded.energy_profile,
-                danceability = excluded.danceability,
-                drop_times = excluded.drop_times,
-                breakdown_times = excluded.breakdown_times,
-                intro_end = excluded.intro_end,
-                outro_start = excluded.outro_start,
-                cue_points = excluded.cue_points,
-                file_mtime = excluded.file_mtime,
-                file_hash = excluded.file_hash,
-                analyzed_at = CURRENT_TIMESTAMP
-        """, (
-            track.path,
-            os.path.basename(track.path),
-            track.bpm,
-            getattr(track, 'bpm_confidence', None),
-            track.key,
-            getattr(track, 'key_confidence', None),
-            getattr(track, 'key_mode', None),
-            energy_json,
-            getattr(track, 'danceability', None),
-            drops_json,
-            breakdowns_json,
-            getattr(track, 'intro_end', None),
-            getattr(track, 'outro_start', None),
-            cue_json,
-            file_mtime,
-            file_hash
-        ))
-        self.conn.commit()
+    def insert(self, track: TrackMetadata):
+        """Insert a track, or replace the one with the same path."""
+        values = {COLUMNS[name]: json.dumps(value) if name in JSON_FIELDS else value
+                  for name, value in vars(track).items()}
+        values['filename'] = os.path.basename(track.path)
+        names = ', '.join(values)
+        updates = ', '.join(f"{name} = excluded.{name}" for name in values if name != 'path')
+        with self.conn:
+            self.conn.execute(
+                f"INSERT INTO tracks ({names}) VALUES ({', '.join('?' * len(values))}) "
+                f"ON CONFLICT(path) DO UPDATE SET {updates}, analyzed_at = CURRENT_TIMESTAMP",
+                list(values.values()))
+            self.conn.execute("DELETE FROM failures WHERE path = ?", (track.path,))
 
     def get_all(self) -> List[dict]:
-        """Get all tracks from database."""
-        cursor = self.conn.cursor()
-        cursor.execute("SELECT * FROM tracks ORDER BY path")
-        return [dict(row) for row in cursor.fetchall()]
+        """Get all rows, ordered by path."""
+        return [dict(row) for row in self.conn.execute("SELECT * FROM tracks ORDER BY path")]
 
-    def get_by_key(self, key: str) -> List[dict]:
-        """Get tracks by musical key."""
-        cursor = self.conn.cursor()
-        cursor.execute("SELECT * FROM tracks WHERE key = ?", (key,))
-        return [dict(row) for row in cursor.fetchall()]
+    def load_tracks(self) -> List[TrackMetadata]:
+        """Get all tracks, ordered by path."""
+        return [
+            TrackMetadata(**{name: json.loads(row[column] or '[]') if name in JSON_FIELDS else row[column]
+                             for name, column in COLUMNS.items()})
+            for row in self.get_all()
+        ]
 
-    def needs_analysis(self, path: str, mtime: float, file_hash: str) -> bool:
+    def find_unchanged(self, path: str, mtime: float, size: int, file_hash: Optional[str] = None) -> Optional[str]:
+        """Get the analyzer of a stored track if its file has not changed since.
+
+        Without a hash, the file must have the same size and modification time.
+        With the same hash only the size must match; the new time is then stored.
         """
-        Check if file needs re-analysis.
+        row = self.conn.execute(
+            "SELECT analyzer, file_mtime, file_size, file_hash FROM tracks WHERE path = ?", (path,)).fetchone()
+        if row is None or row['file_size'] != size:
+            return None
+        if row['file_mtime'] != mtime:
+            if file_hash is None or row['file_hash'] != file_hash:
+                return None
+            with self.conn:
+                self.conn.execute("UPDATE tracks SET file_mtime = ? WHERE path = ?", (mtime, path))
+        return row['analyzer']
 
-        Uses file_hash as the primary change detector since mtime can be
-        unreliable across filesystems and during rapid operations.
+    def record_failure(self, path: str, mtime: float, size: int, analyzer: str, error: str):
+        """Remember that a file could not be analyzed."""
+        with self.conn:
+            self.conn.execute("INSERT OR REPLACE INTO failures VALUES (?, ?, ?, ?, ?)",
+                              (path, mtime, size, analyzer, error))
 
-        Args:
-            path: File path
-            mtime: File modification time
-            file_hash: Quick hash of file contents
-
-        Returns:
-            True if file needs analysis (new or modified)
-        """
-        cursor = self.conn.cursor()
-        cursor.execute(
-            "SELECT file_hash FROM tracks WHERE path = ?",
-            (path,)
-        )
-        row = cursor.fetchone()
-        if row is None:
-            return True
-        # Hash is the authoritative check - mtime is just a quick filter
-        return row["file_hash"] != file_hash
+    def find_failure(self, path: str, mtime: float, size: int) -> Optional[Tuple[str, str]]:
+        """Get (analyzer, error) of the last attempt at a file, unless it has changed."""
+        row = self.conn.execute(
+            "SELECT analyzer, error FROM failures WHERE path = ? AND file_mtime = ? AND file_size = ?",
+            (path, mtime, size)).fetchone()
+        return tuple(row) if row else None
 
     def delete(self, track_id: int):
         """Delete a track by ID."""
-        cursor = self.conn.cursor()
-        cursor.execute("DELETE FROM tracks WHERE id = ?", (track_id,))
-        self.conn.commit()
-
-    def get_by_path(self, path: str) -> Optional[dict]:
-        """Get a track by its file path."""
-        cursor = self.conn.cursor()
-        cursor.execute("SELECT * FROM tracks WHERE path = ?", (path,))
-        row = cursor.fetchone()
-        return dict(row) if row else None
+        with self.conn:
+            self.conn.execute("DELETE FROM tracks WHERE id = ?", (track_id,))
 
     def count(self) -> int:
         """Get total number of tracks."""
-        cursor = self.conn.cursor()
-        cursor.execute("SELECT COUNT(*) FROM tracks")
-        return cursor.fetchone()[0]
+        return self.conn.execute("SELECT COUNT(*) FROM tracks").fetchone()[0]
 
-    def get_bpm_range(self) -> tuple:
-        """Get min and max BPM in database."""
-        cursor = self.conn.cursor()
-        cursor.execute("SELECT MIN(bpm), MAX(bpm) FROM tracks")
-        row = cursor.fetchone()
-        return (row[0], row[1]) if row else (None, None)
+    def get_bpm_range(self) -> Tuple[Optional[float], Optional[float]]:
+        """Get the lowest and highest detected BPM, or (None, None)."""
+        return tuple(self.conn.execute("SELECT MIN(bpm), MAX(bpm) FROM tracks WHERE bpm > 0").fetchone())
 
     def get_key_distribution(self) -> dict:
-        """Get count of tracks per key."""
-        cursor = self.conn.cursor()
-        cursor.execute("SELECT key, COUNT(*) as count FROM tracks GROUP BY key ORDER BY count DESC")
-        return {row[0]: row[1] for row in cursor.fetchall()}
+        """Get count of tracks per key, most common first."""
+        return dict(Counter(canonical_key(t['key'], t['key_mode']) for t in self.get_all()).most_common())

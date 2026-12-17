@@ -1,190 +1,148 @@
 # AutoDJ
 
-A professional-grade autonomous audio mixing system that uses signal processing and music theory to create seamless DJ sets.
+Analyzes a music library, picks tracks that go together, and renders them into one beat-matched DJ mix.
 
 ## Features
 
-- **Audio Analysis:** Extracts BPM, Key (Camelot scale), Energy profile, and phrase-aligned cue points using Librosa or Essentia.
-- **Intelligent Selection:** Matches tracks based on harmonic compatibility (Camelot wheel), BPM filtering (±5% range), and gradual energy build-ups.
-- **Professional Mixing Engine:**
-  - Tempo-matched crossfades with automatic gain normalization
-  - EQ crossfade technique (bass swap) for smoother transitions
-  - Tempo curves for gradual BPM transitions
-  - Structure-aware mixing using drops, breakdowns, and intro/outro detection
-- **SQLite Database:** Persistent storage with incremental scanning (only analyze new/modified files).
-- **Modular Architecture:** Plugin-based design for easy extension.
+- **Analysis:** exact tempo and beat grid, bars and phrases, key, loudness, energy, and the arrangement (intro, breakdowns, drops, outro).
+- **Selection:** matches tempo, key (Camelot wheel), energy and danceability, and avoids playing two versions of the same song.
+- **Mixing:**
+  - Beats and bars of both tracks line up during the crossfade
+  - Each crossfade ends where the old track's main part stops and the new one's begins
+  - The bass changes over on a single beat, once the new track's bass is there
+  - Every track plays at the same loudness, with a limiter instead of clipping
+- **Incremental scanning:** results are kept in SQLite, and only new or changed files are analyzed.
+
+The analysis assumes dance music with a constant tempo. Tracks without a steady beat, such as live recordings, are faded without aligning beats.
 
 ## Installation
 
-### Prerequisites
+You need **Python 3.13+** and **FFmpeg** (macOS: `brew install ffmpeg`, Linux: `sudo apt install ffmpeg`). An FFmpeg with the `rubberband` filter sounds best; `ffmpeg -filters` lists it.
 
-- **Python 3.10+**
-- **FFmpeg:** Required by `pydub` for audio manipulation.
-  - macOS: `brew install ffmpeg`
-  - Linux: `sudo apt install ffmpeg`
+```bash
+uv sync
+```
 
-### Setup
+or
 
-1. Clone the repository:
-   ```bash
-   git clone https://github.com/your-repo/spinor.git
-   cd spinor
-   ```
+```bash
+pip install -r requirements.txt
+```
 
-2. Install dependencies:
-   ```bash
-   pip install -r requirements.txt
-   ```
-
-3. (Optional) Install Essentia for enhanced analysis:
-   ```bash
-   pip install essentia
-   ```
-   Essentia provides professional-grade audio analysis including:
-   - More accurate BPM detection with confidence scores
-   - Key detection with major/minor mode
-   - Danceability estimation
-   - Structure analysis (drops, breakdowns, intro/outro)
-
-4. (Optional) Install the package in editable mode:
-   ```bash
-   pip install -e .
-   ```
+Essentia is recommended but optional. Without it, Librosa does the analysis: keys are less reliable, and there is no tempo confidence or danceability.
 
 ## Usage
 
-AutoDJ operates in three primary modes: `scan` (database building), `spin` (mix generation), and `db` (database management).
+There are three commands: `scan` analyzes music, `spin` renders a mix, and `db` manages the database. The global option `--db` names the SQLite database (default: `music.db`) and goes before the command.
 
-### 1. Scan Mode (Analysis)
-
-Scan a directory and analyze audio files. Results are stored in a SQLite database for persistence.
+### Scan
 
 ```bash
-# Using SQLite database (recommended)
-python -m autodj.cli scan --dir /path/to/music --db music.db
-
-# Legacy JSON output
-python -m autodj.cli scan --dir /path/to/music --output metadata.json
+python -m autodj.cli --db music.db scan --dir /path/to/music
 ```
 
-Options:
-- `--dir`: **(Required)** Path to the directory containing audio files.
-- `--db`: SQLite database path for persistent storage.
-- `--output`: JSON output file (legacy mode, ignored if `--db` used).
-- `--threads`: Number of parallel analysis threads.
-- `--force`: Force re-analysis of all files (ignore cache).
-- `--librosa`: Use Librosa instead of Essentia (if both installed).
+- `--dir`: **(Required)** Folder to scan, including subfolders and linked folders.
+- `--threads`: Number of parallel workers (default: up to 8). Each needs about 500 MB, and up to 2.5 GB for an hour-long file.
+- `--force`: Analyze all files again, also those that failed before.
+- `--librosa`: Use Librosa even if Essentia is installed. Existing Essentia results are kept unless `--force` is given.
 
-### 2. Spin Mode (Mixing)
+Files that cannot be decoded are reported once and then left alone until they change.
 
-Generate a DJ mix from analyzed tracks.
+### Spin
 
 ```bash
-# Using database
-python -m autodj.cli spin --db music.db --count 10 --output mix.mp3
+python -m autodj.cli --db music.db spin --count 10 --output mix.mp3
 
-# Using JSON metadata (legacy)
-python -m autodj.cli spin --metadata metadata.json --count 10 --output mix.mp3
+# Fade the bass like everything else instead of swapping it
+python -m autodj.cli --db music.db spin --count 10 --output mix.mp3 --no-eq
 
-# With EQ crossfade for smoother transitions
-python -m autodj.cli spin --db music.db --count 10 --output mix.mp3 --eq
+# See why each track was selected
+python -m autodj.cli --db music.db spin --count 10 --verbose
 ```
 
-Options:
-- `--db`: SQLite database path.
-- `--metadata`: JSON metadata file (if not using database).
-- `--count`: Number of tracks to include (default: 5).
-- `--output`: Output file path (default: `mix.mp3`).
-- `--start`: Starting track path (optional).
-- `--eq`: Use EQ crossfade for bass-swap transitions.
+- `--count`: Number of tracks (default: 5).
+- `--output`: Output file (default: `mix.mp3`). The extension sets the format: mp3 (320 kbit/s), wav, flac, ogg, aiff or m4a.
+- `--start`: Path of the first track (optional). It sets the tempo of the whole mix.
+- `--style`: `journey` (energy builds, peaks and winds down) or `contextual` (steady energy). Default: `journey` up to 12 tracks.
+- `--crossfade-beats`: Crossfade length in beats (default: 16).
+- `--no-eq`: Use a plain crossfade instead of the bass swap.
+- `--max-minutes`: Leave out longer files, such as recorded sets (default: 15).
+- `--seed`: Every run picks different tracks and prints its seed. Pass that number to get the same choice again.
+- `--verbose`: Show the candidates and scores behind each selection.
 
-### 3. Database Commands
-
-Manage the track database:
+### Database
 
 ```bash
 # Show statistics
-python -m autodj.cli db --db music.db stats
+python -m autodj.cli --db music.db db stats
 
 # List tracks
-python -m autodj.cli db --db music.db list
+python -m autodj.cli --db music.db db list
 
-# Filter by key
-python -m autodj.cli db --db music.db list --key Am
+# Filter by key, by name or Camelot code
+python -m autodj.cli --db music.db db list --key Am
+python -m autodj.cli --db music.db db list --key 8A
 
 # Filter by BPM range
-python -m autodj.cli db --db music.db list --bpm-min 120 --bpm-max 128
+python -m autodj.cli --db music.db db list --bpm-min 120 --bpm-max 128
 
-# Search by filename
-python -m autodj.cli db --db music.db search --query "trackname"
+# Search by file name or key
+python -m autodj.cli --db music.db db search --query "trackname"
 
 # Remove tracks with missing files
-python -m autodj.cli db --db music.db prune --dry-run
+python -m autodj.cli --db music.db db prune --dry-run
 ```
 
-## How it Works
+`db prune` refuses to run if most files are missing, because that usually means a drive is not mounted. `--force` overrides this.
 
-### Analysis (Librosa / Essentia)
+## How it works
 
-Both providers analyze each track's spectral content to extract:
+### Analysis
 
-- **BPM:** Tempo detection with confidence score (Essentia only)
-- **Key:** Musical key with major/minor mode (Essentia provides confidence)
-- **Energy Profile:** RMS-based energy curve across the track
-- **Cue Points:** Phrase boundaries every 32 beats
-- **Structure:** Drops, breakdowns, intro end, outro start (Essentia only)
+Essentia or Librosa reports rough beats and the key. `analysis.py` does the rest from the audio:
 
-### Selection (Spinner)
+1. **Beat grid:** finds the one tempo at which the hits of the whole track coincide, and puts beat 1 on the kick drum.
+2. **Bars and phrases:** sections start on a downbeat, so the beats where the arrangement changes show where bars begin.
+3. **Arrangement:** bars that reach the level and bass of the fuller parts form the main part. What comes before and after is intro and outro, and pauses of four bars or more are breakdowns. A drop is where the main part returns.
+4. **Energy:** how busy the music is, independent of how loud it was mastered.
 
-The `Spinner` implements intelligent track matching:
+### Selection
 
-1. **BPM Filter:** Only considers tracks within ±5% of current tempo
-2. **Harmonic Match:** Prioritizes compatible tracks on the **Camelot Wheel**
-3. **Energy Ranking:** Prefers tracks with slightly higher energy for gradual builds
+1. **Opener:** a track with a certain tempo that many others share, and the energy its mix style starts with.
+2. **Next track:** within ±6% of the opener's tempo (half and double tempo count) and in a compatible key. If there is none, any key, and then the nearest tempo.
+3. **Score:** energy for this point of the mix, danceability and confidence, less penalties for stretching and for distant keys.
 
-### Mixing (Pydub Audio Engine)
+### Mixing
 
-The `PydubAudioEngine` creates seamless transitions:
+1. Every track is stretched to the opener's tempo at constant pitch. Beyond ±8% a track plays at its own tempo instead.
+2. A track is left at its last breakdown if that comes after 60% of its length, otherwise at the outro. It is never left at a drop.
+3. The beats are aligned by the grid, then fine-tuned by comparing the kick drums.
 
-1. **Tempo Sync:** Time-stretches incoming track to match current BPM
-2. **Structure Awareness:** Uses detected drops, breakdowns for mix points
-3. **EQ Crossfade:** Optionally swaps bass lines during transitions
-4. **Tempo Curves:** Gradual BPM transitions between tracks
-
-## Project Structure
+## Project structure
 
 ```
 autodj/
 ├── cli.py              # Command-line interface
-├── database.py         # SQLite database management
+├── audio.py            # Decoding, loudness and export with FFmpeg
+├── analysis.py         # Beat grid, bars, arrangement, energy
+├── scanner.py          # Finds and analyzes new files
+├── isolation.py        # Crash-safe analysis processes
+├── providers/          # Beats and key from Essentia or Librosa
+├── database.py         # SQLite storage
+├── spinner.py          # Track selection
+├── harmonic.py         # Key names and Camelot matching
+├── energy_arc.py       # Energy curve of a journey mix
+├── transitions.py      # Where and how tracks are joined
 ├── engines/
-│   └── pydub_engine.py # Audio mixing engine
+│   └── mix_engine.py   # Renders the mix
 ├── interfaces.py       # Abstract base classes
-├── models.py           # Data models (TrackMetadata)
-├── providers/
-│   ├── __init__.py     # Provider factory
-│   ├── librosa_provider.py  # Librosa analysis
-│   └── essentia_provider.py  # Essentia analysis
-├── scanner.py          # Directory scanner with incremental support
-├── spinner.py          # DJ track selection logic
-└── tempo_curve.py      # Smooth tempo transition curves
+└── models.py           # Track metadata and mix styles
 ```
 
-## Example Workflow
+## Development
 
 ```bash
-# 1. Scan your music library
-python -m autodj.cli scan --dir ~/Music --db my_library.db
-
-# 2. Check what was analyzed
-python -m autodj.cli db --db my_library.db stats
-python -m autodj.cli db --db my_library.db list --key Am
-
-# 3. Generate a mix with EQ transitions
-python -m autodj.cli spin --db my_library.db --count 10 --output dj_set.mp3 --eq
-
-# 4. Add new music later (only analyzes new files)
-python -m autodj.cli scan --dir ~/Music --db my_library.db
+uv run pytest
 ```
 
 ## License

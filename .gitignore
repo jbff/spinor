@@ -1,0 +1,25 @@
+__pycache__/
+*.pyc
+.venv/
+*.egg-info/
+.mix-*.part
+
+# Music, mixes and databases stay out of this public repo
+*.wav
+*.mp3
+*.m4a
+*.flac
+*.ogg
+*.aif
+*.aiff
+*.db
+/mixes/
+/sample_music/
+
+# Private or local to one machine
+.beads/
+.order.toml
+/metadata.json
+/sample_metadata.json
+/test_results.json
+/treadmill_playlist.md

@@ -2,6 +2,42 @@
 
 from typing import Optional
 
+# Places on the Camelot wheel. Neighbours, and the two keys of one number, mix well.
+CAMELOT = {
+    # Major keys (B notation)
+    "C": "8B", "C#": "3B", "D": "10B", "D#": "5B", "E": "12B", "F": "7B",
+    "F#": "2B", "G": "9B", "G#": "4B", "A": "11B", "A#": "6B", "B": "1B",
+    # Minor keys (A notation)
+    "Cm": "5A", "C#m": "12A", "Dm": "7A", "D#m": "2A", "Em": "9A", "Fm": "4A",
+    "F#m": "11A", "Gm": "6A", "G#m": "1A", "Am": "8A", "A#m": "3A", "Bm": "10A",
+}
+KEY_BY_CAMELOT = {code: key for key, code in CAMELOT.items()}
+
+FLAT_TO_SHARP = {"Cb": "B", "Db": "C#", "Eb": "D#", "Fb": "E", "Gb": "F#", "Ab": "G#", "Bb": "A#"}
+
+
+def canonical_key(key: Optional[str], mode: Optional[str] = None) -> str:
+    """Name a key one way: sharps only, with an "m" suffix for minor.
+
+    Providers store minor keys either as "Am" or as "A" plus mode "minor".
+
+    Args:
+        key: Key name or Camelot code (e.g., "Am", "Bb", "8A")
+        mode: Optional mode ("major" or "minor")
+
+    Returns:
+        Canonical name (e.g., "Am", "A#"), or "" for no or an unknown key
+    """
+    if not key:
+        return ""
+    if key.upper() in KEY_BY_CAMELOT:
+        return KEY_BY_CAMELOT[key.upper()]
+    minor = key.endswith("m") or mode == "minor"
+    root = key[:-1] if key.endswith("m") else key
+    root = root[:1].upper() + root[1:]
+    name = FLAT_TO_SHARP.get(root, root) + ("m" if minor else "")
+    return name if name in CAMELOT else ""
+
 
 class ConfidenceWeightedKeyMatcher:
     """Key matching with confidence-weighted tolerance.
@@ -12,17 +48,8 @@ class ConfidenceWeightedKeyMatcher:
     - Low confidence (<0.6): Accept any key
     """
 
-    CAMELOT = {
-        # Major keys (B notation)
-        "C": "8B", "C#": "3B", "D": "10B", "D#": "5B", "E": "12B", "F": "7B",
-        "F#": "2B", "G": "9B", "G#": "4B", "A": "11B", "A#": "6B", "B": "1B",
-        # Minor keys (A notation)
-        "Cm": "5A", "C#m": "12A", "Dm": "7A", "D#m": "2A", "Em": "9A", "Fm": "4A",
-        "F#m": "11A", "Gm": "6A", "G#m": "1A", "Am": "8A", "A#m": "3A", "Bm": "10A",
-        # Enharmonic equivalents
-        "Db": "3B", "Eb": "5B", "Gb": "2B", "Ab": "4B", "Bb": "6B",
-        "Dbm": "12A", "Ebm": "2A", "Gbm": "11A", "Abm": "1A", "Bbm": "3A",
-    }
+    # Below this confidence a key is too uncertain to compare
+    MIN_CONFIDENCE = 0.6
 
     def __init__(self, default_confidence: float = 0.7):
         """Initialize with default confidence for None values.
@@ -42,15 +69,17 @@ class ConfidenceWeightedKeyMatcher:
         Returns:
             Camelot notation (e.g., "8B", "5A")
         """
-        # If mode provided, construct full key
-        if mode:
-            if mode == "minor" and not key.endswith("m"):
-                key = key + "m"
-            # major: use key as-is
+        return CAMELOT.get(canonical_key(key, mode), "8B")  # Default to C major
 
-        return self.CAMELOT.get(key, "8B")  # Default to C major
+    def _pair_confidence(self, conf1: Optional[float], conf2: Optional[float]) -> float:
+        """Lower of two confidences, with the default for missing ones."""
+        return min(self.default_confidence if c is None else c for c in (conf1, conf2))
 
-    def is_compatible(self, key1: str, conf1: float, key2: str, conf2: float,
+    def is_certain(self, conf1: Optional[float], conf2: Optional[float]) -> bool:
+        """Whether both keys are certain enough to be compared at all."""
+        return self._pair_confidence(conf1, conf2) >= self.MIN_CONFIDENCE
+
+    def is_compatible(self, key1: str, conf1: Optional[float], key2: str, conf2: Optional[float],
                       mode1: Optional[str] = None, mode2: Optional[str] = None) -> bool:
         """Check if two keys are harmonically compatible.
 
@@ -65,9 +94,9 @@ class ConfidenceWeightedKeyMatcher:
         Returns:
             True if keys are compatible at the given confidence level
         """
-        min_conf = min(conf1 or self.default_confidence, conf2 or self.default_confidence)
+        min_conf = self._pair_confidence(conf1, conf2)
 
-        if min_conf < 0.6:
+        if min_conf < self.MIN_CONFIDENCE:
             return True  # Accept any when confidence is very low
 
         camelot1 = self.to_camelot(key1, mode1)
@@ -77,6 +106,12 @@ class ConfidenceWeightedKeyMatcher:
             return self._strict_match(camelot1, camelot2)
         else:
             return self._extended_match(camelot1, camelot2)
+
+    def distance(self, key1: str, key2: str, mode1: Optional[str] = None, mode2: Optional[str] = None) -> int:
+        """Steps between two keys on the Camelot wheel, from 0 (the same) to 7."""
+        a, b = self.to_camelot(key1, mode1), self.to_camelot(key2, mode2)
+        around = abs(int(a[:-1]) - int(b[:-1]))
+        return min(around, 12 - around) + (a[-1] != b[-1])
 
     def _strict_match(self, c1: str, c2: str) -> bool:
         """Strict Camelot matching: ±1 number or same number different letter."""

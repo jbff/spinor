@@ -2,8 +2,6 @@
 
 import pytest
 import os
-import json
-import tempfile
 from unittest.mock import MagicMock, patch
 
 from autodj.scanner import Scanner
@@ -36,7 +34,8 @@ def test_env(tmp_path):
 @pytest.fixture
 def mock_provider():
     """Create mock feature provider."""
-    provider = MagicMock()
+    provider = MagicMock(isolated=False, analyzer="test-1")
+    provider.accepts.side_effect = lambda analyzer: analyzer == "test-1"
     provider.analyze.side_effect = lambda path: TrackMetadata(
         path=str(path),
         bpm=120.0,
@@ -66,26 +65,6 @@ def test_find_audio_files(test_env, mock_provider):
     assert len(found_files) == 3
     expected_paths = sorted([str(f) for f in expected_audio_files])
     assert sorted(found_files) == expected_paths
-
-
-def test_scan_directory_json_output(test_env, mock_provider, tmp_path):
-    """Scanner can output to JSON file (backward compatibility)."""
-    test_dir, _ = test_env
-    output_file = tmp_path / "test_metadata.json"
-    scanner = Scanner(provider=mock_provider)
-
-    scanner.scan_directory(str(test_dir), str(output_file))
-
-    assert output_file.exists()
-    with open(output_file, 'r') as f:
-        data = json.load(f)
-
-    assert len(data) == 3
-    assert data[0]['bpm'] == 120.0
-    assert data[0]['key'] == "C"
-    assert "path" in data[0]
-    assert "energy_profile" in data[0]
-    assert "cue_points" in data[0]
 
 
 def test_scan_with_database(test_env, mock_provider, test_db):
@@ -163,25 +142,6 @@ def test_file_hash_detection(test_env, mock_provider, test_db):
     assert len(results) == 1  # Only one file modified
 
 
-def test_get_all_tracks_with_database(test_env, mock_provider, test_db):
-    """get_all_tracks returns database contents."""
-    test_dir, _ = test_env
-    scanner = Scanner(provider=mock_provider, database=test_db)
-
-    scanner.scan_directory(str(test_dir))
-
-    tracks = scanner.get_all_tracks()
-    assert len(tracks) == 3
-
-
-def test_get_all_tracks_without_database_raises():
-    """get_all_tracks raises error without database."""
-    scanner = Scanner(provider=MagicMock())
-
-    with pytest.raises(RuntimeError, match="No database configured"):
-        scanner.get_all_tracks()
-
-
 def test_get_file_hash(test_env, mock_provider):
     """_get_file_hash computes consistent hash."""
     test_dir, audio_files = test_env
@@ -192,13 +152,3 @@ def test_get_file_hash(test_env, mock_provider):
 
     assert hash1 == hash2
     assert len(hash1) == 32  # MD5 hex length
-
-
-def test_file_mtime_tracking(test_env, mock_provider):
-    """Scanner tracks file modification times."""
-    test_dir, audio_files = test_env
-    scanner = Scanner(provider=mock_provider)
-
-    mtime = scanner._get_file_mtime(str(audio_files[0]))
-    assert isinstance(mtime, float)
-    assert mtime > 0

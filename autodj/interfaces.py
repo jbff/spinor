@@ -1,33 +1,39 @@
+"""Interfaces of the replaceable parts."""
+
 from abc import ABC, abstractmethod
-from typing import List
+from typing import List, Optional
+
 from autodj.models import TrackMetadata
 
+# Increase whenever stored results should be computed again
+ANALYSIS_VERSION = 2
+
+
 class FeatureProvider(ABC):
+    """Analyzes audio files."""
+
+    # Name and version stored with each result
+    analyzer = f"custom-{ANALYSIS_VERSION}"
+
+    # Whether the scanner must run this provider in separate processes, because
+    # it can crash the process or holds the interpreter lock while it works.
+    # Such a provider needs a constructor without arguments.
+    isolated = False
+
     @abstractmethod
     def analyze(self, path: str) -> TrackMetadata:
-        pass
+        """Analyze a file, or raise an exception that says what is wrong with it."""
+
+    @classmethod
+    def accepts(cls, analyzer: Optional[str]) -> bool:
+        """Whether a stored result of this analyzer is as good as a new one."""
+        return analyzer == cls.analyzer
+
 
 class AudioEngine(ABC):
-    @abstractmethod
-    def mix(self, tracks: List[TrackMetadata], output_path: str = "mix.mp3", crossfade_beats: int = 16) -> str:
-        pass
+    """Renders a sequence of tracks."""
 
     @abstractmethod
-    def apply_low_cut(self, audio, cutoff_hz: float = 100.0):
-        """Apply high-pass filter to remove bass frequencies."""
-        pass
-
-    @abstractmethod
-    def apply_high_cut(self, audio, cutoff_hz: float = 8000.0):
-        """Apply low-pass filter to remove high frequencies."""
-        pass
-
-    @abstractmethod
-    def eq_crossfade(self, track1, track2, duration_ms: int, bass_cutoff: float = 100.0):
-        """Crossfade with bass swap EQ technique."""
-        pass
-
-    @abstractmethod
-    def mix_with_curves(self, tracks: List[TrackMetadata], output_path: str = "mix.mp3", use_eq: bool = True, crossfade_beats: int = 16) -> str:
-        """Mix tracks with smooth tempo transitions and optional EQ mixing."""
-        pass
+    def mix(self, tracks: List[TrackMetadata], output_path: str = "mix.mp3",
+            use_eq: bool = True, crossfade_beats: int = 16) -> str:
+        """Render a mix and return its path."""

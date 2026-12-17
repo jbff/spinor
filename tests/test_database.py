@@ -69,48 +69,82 @@ def test_database_update_track():
         db.close()
 
 
-def test_database_get_by_key():
-    """Database can filter tracks by key."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        db_path = os.path.join(tmpdir, "test.db")
-        db = Database(db_path)
+def track(path="/music/a.mp3", **kw):
+    return TrackMetadata(path=path, bpm=kw.pop("bpm", 128.0), key="Am", energy_profile=[0.5], cue_points=[], **kw)
 
-        track1 = TrackMetadata(path="/a.mp3", bpm=128.0, key="Am", energy_profile=[], cue_points=[])
-        track2 = TrackMetadata(path="/b.mp3", bpm=126.0, key="C", energy_profile=[], cue_points=[])
-        db.insert(track1)
-        db.insert(track2)
 
-        am_tracks = db.get_by_key("Am")
-        assert len(am_tracks) == 1
-        assert am_tracks[0]["key"] == "Am"
+@pytest.fixture
+def db(tmp_path):
+    database = Database(str(tmp_path / "t.db"))
+    yield database
+    database.close()
+
+
+def test_every_field_survives_storage(db):
+    original = TrackMetadata(
+        path="/a.mp3", bpm=128.1, key="A", energy_profile=[0.1, 0.2], cue_points=[1.0], bpm_confidence=0.9,
+        key_confidence=0.0, key_mode="minor", danceability=1.2, drops=[60.0], breakdowns=[45.0], intro_end=15.0,
+        outro_start=200.0, duration=240.0, music_start=0.2, music_end=238.0, beat_offset=0.31, loudness=-8.4,
+        energy=11.5, analyzer="essentia-2", file_mtime=5.0, file_size=99, file_hash="h")
+    db.insert(original)
+    assert db.load_tracks() == [original]
+
+
+def test_unchanged_file_is_recognized_without_its_hash(db):
+    db.insert(track(analyzer="x-1", file_mtime=5.0, file_size=10, file_hash="h"))
+    assert db.find_unchanged("/music/a.mp3", 5.0, 10) == "x-1"
+    assert db.find_unchanged("/music/a.mp3", 6.0, 10) is None
+    assert db.find_unchanged("/music/a.mp3", 5.0, 11) is None
+    assert db.find_unchanged("/music/b.mp3", 5.0, 10) is None
+
+
+def test_touched_file_is_recognized_by_its_hash(db):
+    db.insert(track(analyzer="x-1", file_mtime=5.0, file_size=10, file_hash="h"))
+    assert db.find_unchanged("/music/a.mp3", 6.0, 10, "other") is None
+    assert db.find_unchanged("/music/a.mp3", 6.0, 10, "h") == "x-1"
+    assert db.find_unchanged("/music/a.mp3", 6.0, 10) == "x-1"   # The new time is remembered
+
+
+def test_failures_are_remembered_until_the_file_is_analyzed(db):
+    db.record_failure("/bad.mp3", 5.0, 10, "x-1", "broken")
+    assert db.find_failure("/bad.mp3", 5.0, 10) == ("x-1", "broken")
+    assert db.find_failure("/bad.mp3", 6.0, 10) is None
+    db.insert(track("/bad.mp3"))
+    assert db.find_failure("/bad.mp3", 5.0, 10) is None
+
+
+def test_databases_of_earlier_versions_are_upgraded(tmp_path):
+    import sqlite3
+    path = str(tmp_path / "old.db")
+    raw = sqlite3.connect(path)
+    raw.executescript("""
+        CREATE TABLE tracks (id INTEGER PRIMARY KEY, path TEXT UNIQUE NOT NULL, filename TEXT NOT NULL,
+            bpm REAL NOT NULL, bpm_confidence REAL, key TEXT NOT NULL, key_confidence REAL, key_mode TEXT,
+            energy_profile TEXT, danceability REAL, drop_times TEXT, breakdown_times TEXT, intro_end REAL,
+            outro_start REAL, cue_points TEXT, file_mtime REAL, file_hash TEXT,
+            analyzed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);
+        CREATE INDEX idx_bpm ON tracks(bpm);
+        INSERT INTO tracks (path, filename, bpm, bpm_confidence, key, energy_profile)
+            VALUES ('/a', 'a', 120, 3.5, 'C', '[0.5]');""")
+    raw.commit()
+    raw.close()
+    for _ in range(2):
+        db = Database(path)
+        [old] = db.load_tracks()
+        assert old.bpm_confidence == pytest.approx(0.9)
+        assert old.analyzer is None and old.loudness is None
         db.close()
 
 
-def test_database_needs_analysis():
-    """Database tracks which files need re-analysis."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        db_path = os.path.join(tmpdir, "test.db")
-        db = Database(db_path)
+def test_opening_a_missing_database_is_an_error_unless_it_may_be_created(tmp_path):
+    path = tmp_path / "folder" / "typo.db"
+    with pytest.raises(FileNotFoundError):
+        Database(str(path), create=False)
+    assert not path.parent.exists()
 
-        track = TrackMetadata(
-            path="/music/track.mp3",
-            bpm=128.0,
-            key="Am",
-            energy_profile=[],
-            cue_points=[]
-        )
-        db.insert(track, file_mtime=1000.0, file_hash="abc123")
 
-        # Same hash = should NOT need re-scan (mtime doesn't matter)
-        needs_scan = db.needs_analysis("/music/track.mp3", 1001.0, "abc123")
-        assert needs_scan is False
-
-        # Different hash = needs scan
-        needs_scan = db.needs_analysis("/music/track.mp3", 1000.0, "different_hash")
-        assert needs_scan is True
-
-        # New file = needs scan
-        needs_scan = db.needs_analysis("/music/new.mp3", 1000.0, "abc123")
-        assert needs_scan is True
-
-        db.close()
+def test_bpm_range_ignores_tracks_without_tempo(db):
+    assert db.get_bpm_range() == (None, None)
+    for i, bpm in enumerate((0.0, 120.0, 130.0)):
+        db.insert(track(f"/{i}", bpm=bpm))
+    assert db.get_bpm_range() == (120.0, 130.0)
